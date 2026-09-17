@@ -1,8 +1,13 @@
 # pc-rebuild-tool
 
-Reinstall programs on a freshly wiped Windows PC. Pick apps from a list; the tool installs them
-silently with **winget** where it can, and downloads installers or writes a manual-download list
-where it can't.
+Reinstall programs on a freshly wiped Windows PC. Tick apps in a list and every one ends up in one
+of three places:
+
+- **Installed**: silently, with winget.
+- **Downloaded**: the latest installer is saved to `Downloads\PC-Rebuild-Installers\<app>\` (zips
+  are unpacked) for apps with no silent install, such as licensed or niche software.
+- **On the links page**: apps that need a browser or a sign-in are listed on a page that opens in your
+  browser, with a direct link for each.
 
 Runs on a stock Windows 11 install. Nothing needs to be installed first.
 
@@ -17,16 +22,22 @@ Runs on a stock Windows 11 install. Nothing needs to be installed first.
 
    | | Mode | What happens |
    |---|---|---|
-   | 1 | Install now | winget installs silently |
-   | 2 | Stage installers only | installers downloaded to a folder, nothing installed |
-   | 3 | Both | installs what it can, stages or lists the rest |
+   | 1 | Install now | winget apps install silently; a failed install goes on the links page |
+   | 2 | Download only | winget installers are downloaded too; nothing is installed |
+   | 3 | Both | installs, and downloads the installer for any install that fails |
 
-6. In the picker, click each app you want to tick it (click again to untick). Use **Search**, the
-   **Show** filter (everything / apps from the old PC / suggested extras / ticked so far) and
-   **Tick all shown** to move quickly, then press **Continue**. Ticks are kept while you search
-   and filter; the footer counts every ticked app, including ones currently filtered out of view.
+   Apps marked **Download** in the picker are downloaded in every mode.
 
-Afterwards you get a summary, a CSV log, and `ManualDownloads.txt` for anything licence-walled.
+6. In the picker, click each app you want to tick it (click again to untick). The **Action** column
+   says what will happen: Install, Download, or Link only. Use **Search**, the **Show** filter
+   (everything / apps from the old PC / suggested extras / ticked so far) and **Tick all shown** to
+   move quickly, then press **Continue**. Ticks are kept while you search and filter; the footer
+   counts every ticked app, including ones currently filtered out of view.
+
+As soon as you press Continue, `Sign-in-and-download.html` opens in your browser if any ticked app
+needs you. It stays open while installs and downloads run, and has a tick box per app that
+remembers your progress. If something fails part-way through, it is added to the page and the page
+reopens. At the end you get a summary, a CSV log, and an offer to open the downloads folder.
 
 > The repo is private, so a `irm … | iex` one-liner can't fetch it anonymously. Downloading the
 > release in a signed-in browser is the intended path, and the exe carries everything it needs.
@@ -45,10 +56,11 @@ OneDrive, so gigabytes of installers never get synced.
 | Parameter | Purpose |
 |---|---|
 | `-Mode 1\|2\|3` | Skip the mode prompt |
-| `-StagingRoot <path>` | Where installers, logs and `ManualDownloads.txt` go |
+| `-StagingRoot <path>` | Where downloaded installers, logs and the links page go |
 | `-Select 'A','B'` | Process these catalog names without opening the picker |
 | `-IncludeRuntimes` | Start with VC++/.NET/DirectX rows shown (hidden by default — they arrive as dependencies; also a checkbox in the picker) |
-| `-ValidateCatalog` | Check every winget ID and link; installs nothing |
+| `-ValidateCatalog` | Check every winget/Store ID, find each app's current download, and test every link; installs and downloads nothing |
+| `-NoOpen` | Don't open the links page or the downloads folder automatically |
 | `-CatalogPath <file>` | Use a specific catalog |
 | `-NoElevate` | Don't relaunch as Administrator (script use only; the exe always elevates) |
 | `-NoPause` | Don't wait for Enter at the end |
@@ -63,25 +75,32 @@ OneDrive, so gigabytes of installers never get synced.
 | `Category` | Grouping, e.g. `Dev`, `Homelab`, `Audio-AV`. `Runtimes` is hidden by default |
 | `Source` | `Installed` = was on the old PC · `Suggested` = extras (Ninite's catalogue) |
 | `Method` | See below |
-| `Id` | winget package ID (`winget`) or Store product ID (`store`) |
-| `Url` | Installer URL (`url`), vendor page (`page`), or the command (`cmd`) |
-| `Notes` | Shown in the picker and in `ManualDownloads.txt` |
+| `Id` | winget package ID (`winget`), Store product ID (`store`), or `owner/repo` (`github`) |
+| `Url` | Installer URL (`url`), page to read (`scrape`), or the command (`cmd`) |
+| `Notes` | Shown in the picker and on the links page |
+| `Pattern` | Regex for the installer: asset file name (`github`) or link on the page (`scrape`) |
+| `Page` | Where a person gets the app by hand: the link for `page` rows, and the fallback link if anything else fails |
 
-| Method | Install mode | Stage mode |
-|---|---|---|
-| `winget` | `winget install --silent` | `winget download` |
-| `store` | `winget install -s msstore` | listed as manual |
-| `url` | downloaded, never auto-run | downloaded |
-| `cmd` | runs the command in `Url` | listed as manual |
-| `page` | listed in `ManualDownloads.txt` | same |
+| Method | Install (1) | Download only (2) | Both (3) |
+|---|---|---|---|
+| `winget` | `winget install --silent` | `winget download` | install; download if the install fails |
+| `store` | `winget install -s msstore` | links page | install |
+| `url` | download the file at `Url` | same | same |
+| `github` | download the newest non-prerelease asset matching `Pattern` | same | same |
+| `scrape` | read `Url`, download the first link matching `Pattern` | same | same |
+| `cmd` | run the command in `Url` | links page | run |
+| `page` | links page | same | same |
+
+`github` and `scrape` find the installer at run time, so the catalog never pins a version that goes
+stale. Downloads are never run automatically.
 
 Find a winget ID with `winget search <name>`.
 
 **Edit without rebuilding:** put a `catalog.csv` in the same folder as `Reinstall.exe` — it
 overrides the bundled copy.
 
-Run `Reinstall.exe -ValidateCatalog` before a rebuild. winget IDs get renamed over time, and this
-catches it while you still have a working machine.
+Run `Reinstall.exe -ValidateCatalog` before a rebuild. winget IDs get renamed and vendor sites get
+redesigned over time, and this catches it while you still have a working machine.
 
 ## Building
 
@@ -112,5 +131,9 @@ pull requests build too, with the exe available as a workflow artifact.
 - **Docker Desktop, WSL, VALORANT** need a reboot before they work.
 - **openclaw** (`cmd` row) needs Node.js. The tool installs winget rows first and refreshes `PATH`,
   so selecting both in one run works.
+- **Valhalla, Gigabyte and FileZilla** block automated downloads, and **MusicBee** is only on MEGA,
+  so those stay on the links page. `-ValidateCatalog` reports the blocked sites as "??" rather than
+  dead.
+- **Big downloads:** Acrobat Pro is about 1.7 GB, ONYX about 1 GB, SketchUp about 420 MB.
 - **App data isn't restored** — SSH keys, PuTTY/WinSCP sessions, REAPER and ProPresenter libraries,
   licence files. Back those up separately.

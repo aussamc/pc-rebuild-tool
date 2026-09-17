@@ -7,19 +7,26 @@
     Runs on stock Windows 11 only: Windows PowerShell 5.1, winget (App Installer) and Windows Forms.
     Nothing else needs to be installed first.
 
+    Every ticked app ends up installed, downloaded, or on a links page - never silently dropped.
+
     Catalog methods:
-      winget - winget install (install mode) / winget download (stage mode)
+      winget - winget install (modes 1 and 3) / winget download (mode 2, and mode 3 when an install fails)
       store  - winget install from the msstore source
-      url    - direct installer download to the staging folder (never auto-run)
+      url    - download the file at Url (in every mode; never auto-run)
+      github - download the newest release asset of repo Id whose name matches Pattern (every mode)
+      scrape - read the page at Url and download the first link matching Pattern (every mode)
       cmd    - shell command stored in the Url column, run in install mode (e.g. npm global)
-      page   - licence-walled / not packaged: written to ManualDownloads.txt
+      page   - needs a browser or sign-in: listed on the links page, using the Page column
+
+    Optional columns: Pattern (regex for github/scrape) and Page (where a person gets the app by hand;
+    used for page rows and as the fallback link when anything else fails).
 
 .PARAMETER StagingRoot
-    Where installers, ManualDownloads.txt and logs go. Defaults to a local Downloads folder
+    Where downloaded installers, the links page and logs go. Defaults to a local Downloads folder
     rather than OneDrive, so many GB of installers are never synced.
 
 .PARAMETER Mode
-    1 = Install now, 2 = Stage installers only, 3 = Both. Prompts if omitted.
+    1 = Install now, 2 = Download only, 3 = Both. Prompts if omitted.
 
 .PARAMETER CatalogPath
     Explicit catalog. Otherwise a catalog.csv beside Reinstall.exe wins, then the bundled copy.
@@ -29,7 +36,11 @@
     dependencies). They can also be toggled in the picker itself.
 
 .PARAMETER ValidateCatalog
-    Check every winget ID and every page/url link without installing anything.
+    Check every winget/Store ID, resolve every download, and test every link, without installing
+    or downloading anything.
+
+.PARAMETER NoOpen
+    Do not open the links page or the downloads folder automatically.
 
 .PARAMETER NoElevate
     Skip the automatic relaunch as Administrator.
@@ -57,12 +68,14 @@ param(
     [switch]$ValidateCatalog,
     [switch]$NoElevate,
     [string[]]$Select,
-    [switch]$NoPause
+    [switch]$NoPause,
+    [switch]$NoOpen
 )
 
 $ErrorActionPreference = 'Stop'
 $RequiredColumns = @('Name', 'Category', 'Source', 'Method', 'Id', 'Url', 'Notes')
-$ValidMethods = @('winget', 'store', 'url', 'cmd', 'page')
+$ValidMethods = @('winget', 'store', 'url', 'github', 'scrape', 'cmd', 'page')
+$DownloadMethods = @('url', 'github', 'scrape')
 # Several vendor sites reject PowerShell's default user agent outright.
 $BrowserUserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36'
 
@@ -157,6 +170,307 @@ function Test-Link {
         return [pscustomobject]@{ State = 'dead'; Detail = $message }
     }
     return [pscustomobject]@{ State = 'blocked'; Detail = $message }
+}
+
+function Get-ActionLabel {
+    # What the picker shows instead of the internal method name.
+    param([string]$Method)
+    if ($Method -eq 'winget') { return 'Install' }
+    if ($Method -eq 'store') { return 'Install (Store)' }
+    if ($Method -eq 'cmd') { return 'Run command' }
+    if ($Method -eq 'page') { return 'Link only' }
+    return 'Download'
+}
+
+function Get-HtmlText {
+    param($Text)
+    return [System.Net.WebUtility]::HtmlEncode([string]$Text)
+}
+
+function Open-UserFile {
+    # Going through explorer.exe hands the file to the normal, non-elevated shell. Opening it directly
+    # from this elevated process would start the browser as Administrator, and sign-ins with it.
+    param([string]$Path)
+    Start-Process -FilePath (Join-Path $env:WINDIR 'explorer.exe') -ArgumentList ('"{0}"' -f $Path)
+}
+
+function Format-Size {
+    param([double]$Bytes)
+    if ($Bytes -ge 1GB) { return '{0:N2} GB' -f ($Bytes / 1GB) }
+    return '{0:N1} MB' -f ($Bytes / 1MB)
+}
+
+function Get-WingetHomepage {
+    param([string]$Id)
+    $r = Invoke-Winget @('show', '--id', $Id, '-e', '--accept-source-agreements', '--disable-interactivity')
+    foreach ($key in @('Homepage', 'Publisher Url', 'Publisher Support Url')) {
+        $match = [regex]::Match($r.Output, "(?m)^\s*$key\s*:\s*(https?://\S+)")
+        if ($match.Success) { return $match.Groups[1].Value }
+    }
+    return 'https://winstall.app/apps/' + $Id
+}
+
+function Get-FallbackLink {
+    # Where a person should go to get an app by hand.
+    param($Row)
+    if ($Row.Page) { return $Row.Page }
+    if ($Row.Method -eq 'store') { return 'https://apps.microsoft.com/detail/' + $Row.Id }
+    if ($Row.Method -eq 'github') { return 'https://github.com/{0}/releases/latest' -f $Row.Id }
+    if ($Row.Method -eq 'winget') { return Get-WingetHomepage $Row.Id }
+    if ($Row.Method -eq 'cmd') { return '' }
+    # page rows without a Page column, url rows, and scrape rows (whose Url is a human download page).
+    return $Row.Url
+}
+
+function Resolve-DownloadUrl {
+    # Finds the current installer at run time, so the catalog never pins a version that goes stale.
+    param($Row)
+    $ProgressPreference = 'SilentlyContinue'
+
+    if ($Row.Method -eq 'url') { return $Row.Url }
+
+    if ($Row.Method -eq 'github') {
+        $api = 'https://api.github.com/repos/{0}/releases?per_page=20' -f $Row.Id
+        try {
+            $releases = Invoke-RestMethod -Uri $api -UserAgent 'pc-rebuild-tool' -TimeoutSec 30
+        }
+        catch {
+            throw "could not read GitHub releases for $($Row.Id): $($_.Exception.Message)"
+        }
+        # Search recent releases rather than only /latest: some repos publish other products too.
+        foreach ($release in $releases) {
+            if ($release.draft -or $release.prerelease) { continue }
+            foreach ($asset in $release.assets) {
+                if ($asset.name -match $Row.Pattern) { return $asset.browser_download_url }
+            }
+        }
+        throw "no file matching '$($Row.Pattern)' in recent releases of $($Row.Id)"
+    }
+
+    if ($Row.Method -eq 'scrape') {
+        $page = Invoke-WebRequest -Uri $Row.Url -UseBasicParsing -UserAgent $BrowserUserAgent -TimeoutSec 30
+        $html = [System.Net.WebUtility]::HtmlDecode($page.Content)
+        $match = [regex]::Match($html, $Row.Pattern, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+        if (-not $match.Success) { throw "the download link was not found on $($Row.Url) - the site may have changed" }
+        return ([Uri]::new([Uri]$Row.Url, $match.Value)).AbsoluteUri
+    }
+
+    throw "$($Row.Method) rows have no download"
+}
+
+function Get-DownloadFileName {
+    param($Response, [string]$Label)
+    $name = $null
+    $disposition = $Response.Headers['Content-Disposition']
+    if ($disposition) {
+        $match = [regex]::Match($disposition, "filename\*\s*=\s*[^']*'[^']*'([^;]+)", 'IgnoreCase')
+        if ($match.Success) {
+            $name = [Uri]::UnescapeDataString($match.Groups[1].Value.Trim('"', ' '))
+        }
+        else {
+            $match = [regex]::Match($disposition, 'filename\s*=\s*"?([^";]+)"?', 'IgnoreCase')
+            if ($match.Success) { $name = $match.Groups[1].Value.Trim() }
+        }
+    }
+    if (-not $name) {
+        # After redirects, so signed CDN links still yield the real file name.
+        $name = [Uri]::UnescapeDataString([IO.Path]::GetFileName($Response.ResponseUri.AbsolutePath))
+    }
+    if ($name) { $name = Get-SafeName ([IO.Path]::GetFileName($name)) }
+    if (-not $name -or $name -notmatch '\.[A-Za-z0-9]{2,4}$') {
+        $extension = '.exe'
+        if ($Response.ContentType -match 'zip') { $extension = '.zip' }
+        elseif ($Response.ContentType -match 'msi') { $extension = '.msi' }
+        $name = (Get-SafeName $Label) + $extension
+    }
+    return $name
+}
+
+function Save-Download {
+    # Streams to disk with a throttled progress bar. Invoke-WebRequest -OutFile is unusably slow in
+    # Windows PowerShell 5.1 for installers of several hundred MB.
+    param([string]$Url, [string]$Folder, [string]$Label)
+    New-Item -ItemType Directory -Force -Path $Folder | Out-Null
+
+    $request = [System.Net.HttpWebRequest]::Create([Uri]$Url)
+    $request.UserAgent = $BrowserUserAgent
+    $request.AllowAutoRedirect = $true
+    $request.Timeout = 60000
+    $request.ReadWriteTimeout = 300000
+    $response = $request.GetResponse()
+    try {
+        if ($response.ContentType -match '^text/html') {
+            throw 'the site returned a web page instead of a file (it probably needs a browser or a sign-in)'
+        }
+        $target = Join-Path $Folder (Get-DownloadFileName $response $Label)
+        $total = $response.ContentLength
+        if ($total -gt 0 -and (Test-Path -LiteralPath $target) -and (Get-Item -LiteralPath $target).Length -eq $total) {
+            return [pscustomobject]@{ Path = $target; Reused = $true }
+        }
+
+        $partial = $target + '.partial'
+        $inStream = $response.GetResponseStream()
+        $outStream = [IO.File]::Create($partial)
+        $done = 0L
+        try {
+            $buffer = New-Object byte[] 262144
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            $lastReport = -1000
+            while (($read = $inStream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+                $outStream.Write($buffer, 0, $read)
+                $done += $read
+                if ($timer.ElapsedMilliseconds - $lastReport -ge 1000) {
+                    $lastReport = $timer.ElapsedMilliseconds
+                    $speed = $done / [Math]::Max(1, $timer.Elapsed.TotalSeconds)
+                    if ($total -gt 0) {
+                        $status = '{0} of {1}  ({2}/s)' -f (Format-Size $done), (Format-Size $total), (Format-Size $speed)
+                        Write-Progress -Activity "Downloading $Label" -Status $status -PercentComplete ([int](100 * $done / $total))
+                    }
+                    else {
+                        Write-Progress -Activity "Downloading $Label" -Status ('{0}  ({1}/s)' -f (Format-Size $done), (Format-Size $speed))
+                    }
+                }
+            }
+        }
+        finally {
+            $outStream.Dispose()
+            $inStream.Dispose()
+            Write-Progress -Activity "Downloading $Label" -Completed
+        }
+
+        if ($total -gt 0 -and $done -ne $total) {
+            Remove-Item -LiteralPath $partial -Force -ErrorAction SilentlyContinue
+            throw ('the download was cut short ({0} of {1})' -f (Format-Size $done), (Format-Size $total))
+        }
+        Move-Item -LiteralPath $partial -Destination $target -Force
+        return [pscustomobject]@{ Path = $target; Reused = $false }
+    }
+    finally {
+        $response.Close()
+    }
+}
+
+function Expand-DownloadedZip {
+    # Unpacks next to the zip and removes the zip, leaving just the installer files.
+    param([string]$ZipPath)
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $target = Join-Path (Split-Path -Parent $ZipPath) ([IO.Path]::GetFileNameWithoutExtension($ZipPath))
+    if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Recurse -Force }
+    [IO.Compression.ZipFile]::ExtractToDirectory($ZipPath, $target)
+    Remove-Item -LiteralPath $ZipPath -Force
+    return $target
+}
+
+function Save-WingetInstaller {
+    # Returns the folder the installer was saved to, or $null if winget could not download it.
+    param($Row)
+    $dest = Join-Path $StagingRoot (Get-SafeName $Row.Name)
+    New-Item -ItemType Directory -Force -Path $dest | Out-Null
+    Write-Host '  downloading installer...' -ForegroundColor Gray
+    $r = Invoke-Winget @('download', '--id', $Row.Id, '-e', '-d', $dest,
+        '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity')
+    if ($r.ExitCode -eq 0) {
+        Write-Host "  downloaded -> $dest" -ForegroundColor Green
+        return $dest
+    }
+    # Some packages forbid downloading the installer outside an install.
+    Write-Host ('  could not download - {0}' -f (Get-WingetFailureDetail $r)) -ForegroundColor Yellow
+    if (-not (Get-ChildItem -LiteralPath $dest -Force | Select-Object -First 1)) {
+        Remove-Item -LiteralPath $dest -Force -ErrorAction SilentlyContinue
+    }
+    return $null
+}
+
+function Write-LinksPage {
+    # A local HTML page rather than a dialog: it stays open while installs run, and every link opens
+    # in the browser where the sign-in happens.
+    param([object[]]$Items, [string]$Path)
+
+    $css = @'
+:root { --bg:#f5f6f8; --card:#ffffff; --text:#1b1f24; --muted:#5d6672; --line:#e2e5ea; --accent:#0b62d6; --accent-text:#ffffff; --code:#eef1f5; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg:#111418; --card:#1a1f26; --text:#e7e9ec; --muted:#9aa3ae; --line:#2b313a; --accent:#5aa2ff; --accent-text:#0a1422; --code:#232a33; }
+}
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--text); font:15px/1.5 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif; }
+main { max-width:780px; margin:40px auto; padding:0 16px; }
+h1 { font-size:1.6rem; margin:0 0 6px; }
+.lede { color:var(--muted); margin:0 0 4px; }
+.meta { color:var(--muted); font-size:.85rem; margin:0 0 20px; overflow-wrap:anywhere; }
+.progress { font-weight:600; margin:0 0 8px; }
+ol { list-style:none; margin:0; padding:0; }
+li { display:grid; grid-template-columns:auto 1fr auto; gap:2px 12px; align-items:center; background:var(--card);
+     border:1px solid var(--line); border-radius:10px; padding:14px 16px; margin:0 0 10px; }
+li input { width:20px; height:20px; accent-color:var(--accent); margin:0; cursor:pointer; }
+.title { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 10px; }
+.name { font-weight:600; }
+.category { font-size:.78rem; color:var(--muted); border:1px solid var(--line); border-radius:99px; padding:0 8px; }
+.detail { grid-column:2 / 4; color:var(--muted); font-size:.9rem; margin:0; }
+.button { background:var(--accent); color:var(--accent-text); text-decoration:none; font-weight:600; padding:8px 14px;
+          border-radius:6px; white-space:nowrap; }
+.button:hover { filter:brightness(1.08); }
+.button:focus-visible { outline:3px solid var(--text); outline-offset:2px; }
+code { background:var(--code); border-radius:4px; padding:2px 6px; font-family:Consolas,monospace; font-size:.9em; }
+li.done .name { text-decoration:line-through; }
+li.done { opacity:.55; }
+@media (max-width:560px) { li { grid-template-columns:auto 1fr; } .button, .detail { grid-column:2; justify-self:start; } }
+'@
+
+    $js = @'
+(function () {
+  var items = [].slice.call(document.querySelectorAll('li[data-key]'));
+  var counter = document.getElementById('progress');
+  function read(key) { try { return localStorage.getItem(key) === '1'; } catch (e) { return false; } }
+  function write(key, on) { try { if (on) { localStorage.setItem(key, '1'); } else { localStorage.removeItem(key); } } catch (e) {} }
+  function update() {
+    var done = items.filter(function (li) { return li.classList.contains('done'); }).length;
+    counter.textContent = done + ' of ' + items.length + ' done';
+  }
+  items.forEach(function (li) {
+    var box = li.querySelector('input');
+    var key = 'pc-rebuild-done:' + li.getAttribute('data-key');
+    box.checked = read(key);
+    li.classList.toggle('done', box.checked);
+    box.addEventListener('change', function () { li.classList.toggle('done', box.checked); write(key, box.checked); update(); });
+  });
+  update();
+})();
+'@
+
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append('<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">')
+    [void]$sb.Append('<meta name="viewport" content="width=device-width, initial-scale=1">')
+    [void]$sb.Append('<title>PC Rebuild - sign in and download</title><style>').Append($css).Append('</style></head><body><main>')
+    [void]$sb.Append('<h1>Sign in and download</h1>')
+    [void]$sb.Append('<p class="lede">These apps couldn&rsquo;t be installed or downloaded automatically. Open each link, sign in if asked, download the Windows version, then tick it off.</p>')
+    [void]$sb.Append('<p class="meta">Updated ').Append((Get-HtmlText (Get-Date -Format 'd MMM yyyy, h:mm tt')))
+    [void]$sb.Append(' &middot; Installers the tool downloaded are in <code>').Append((Get-HtmlText $StagingRoot)).Append('</code></p>')
+    [void]$sb.Append('<p class="progress" id="progress"></p><ol>')
+
+    foreach ($item in $Items) {
+        $name = Get-HtmlText $item.Name
+        [void]$sb.Append('<li data-key="').Append($name).Append('">')
+        [void]$sb.Append('<input type="checkbox" aria-label="Done: ').Append($name).Append('">')
+        [void]$sb.Append('<div class="title"><span class="name">').Append($name).Append('</span>')
+        [void]$sb.Append('<span class="category">').Append((Get-HtmlText $item.Category)).Append('</span></div>')
+        if ($item.Url -and $item.Url -match '^https?://') {
+            [void]$sb.Append('<a class="button" target="_blank" rel="noopener noreferrer" href="').Append((Get-HtmlText $item.Url)).Append('">Open download page</a>')
+        }
+        else {
+            [void]$sb.Append('<span></span>')
+        }
+        if ($item.Command) {
+            [void]$sb.Append('<p class="detail">Command: <code>').Append((Get-HtmlText $item.Command)).Append('</code></p>')
+        }
+        [void]$sb.Append('<p class="detail">').Append((Get-HtmlText $item.Reason)).Append('</p>')
+        if ($item.Notes) {
+            [void]$sb.Append('<p class="detail">').Append((Get-HtmlText $item.Notes)).Append('</p>')
+        }
+        [void]$sb.Append('</li>')
+    }
+
+    [void]$sb.Append('</ol></main><script>').Append($js).Append('</script></body></html>')
+    [IO.File]::WriteAllText($Path, $sb.ToString(), (New-Object System.Text.UTF8Encoding($false)))
 }
 
 function Show-AppPicker {
@@ -260,7 +574,7 @@ function Show-AppPicker {
     $hint.Padding = [System.Windows.Forms.Padding]::new((Get-Px 10), 0, 0, 0)
     $hint.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
     $hint.ForeColor = [System.Drawing.Color]::DimGray
-    $hint.Text = 'Click a row to tick or untick it (or press Space). Tick as many as you like, then press Continue. Click a column heading to sort.'
+    $hint.Text = 'Click a row to tick or untick it, then press Continue.   Install = done for you  |  Download = saved to your Downloads folder  |  Link only = you sign in and download it'
 
     # --- List ------------------------------------------------------------------------------------
     $grid = New-Object System.Windows.Forms.DataGridView
@@ -295,7 +609,7 @@ function Show-AppPicker {
     $tickColumn.SortMode = [System.Windows.Forms.DataGridViewColumnSortMode]::NotSortable
     [void]$grid.Columns.Add($tickColumn)
 
-    foreach ($spec in @(@('Name', 28), @('Category', 13), @('Source', 9), @('Method', 7), @('Notes', 43))) {
+    foreach ($spec in @(@('Name', 27), @('Category', 12), @('Source', 9), @('Action', 10), @('Notes', 42))) {
         $textColumn = New-Object System.Windows.Forms.DataGridViewTextBoxColumn
         $textColumn.Name = $spec[0]
         $textColumn.HeaderText = $spec[0]
@@ -374,7 +688,7 @@ function Show-AppPicker {
                 $haystack = '{0} {1} {2}' -f $app.Name, $app.Category, $app.Notes
                 if ($haystack.IndexOf($term, [StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
             }
-            [void]$grid.Rows.Add($checked.Contains($app.Name), $app.Name, $app.Category, $app.Source, $app.Method, $app.Notes)
+            [void]$grid.Rows.Add($checked.Contains($app.Name), $app.Name, $app.Category, $app.Source, (Get-ActionLabel $app.Method), $app.Notes)
         }
         if ($sortColumn -and $sortOrder -ne [System.Windows.Forms.SortOrder]::None) {
             $direction = [System.ComponentModel.ListSortDirection]::Ascending
@@ -489,6 +803,7 @@ if (-not $NoElevate -and -not (Test-IsAdmin)) {
     if ($IncludeRuntimes) { $relaunch += '-IncludeRuntimes' }
     if ($ValidateCatalog) { $relaunch += '-ValidateCatalog' }
     if ($NoPause) { $relaunch += '-NoPause' }
+    if ($NoOpen) { $relaunch += '-NoOpen' }
     if ($Select) { $relaunch += @('-Select', (($Select | ForEach-Object { "'" + ($_ -replace "'", "''") + "'" }) -join ',')) }
 
     try {
@@ -545,9 +860,27 @@ for ($i = 0; $i -lt $catalog.Count; $i++) {
     $row = $catalog[$i]
     $line = $i + 2
     if (-not $row.Name) { $badRows += "line ${line}: empty Name"; continue }
-    if ($ValidMethods -notcontains $row.Method) { $badRows += "line ${line} ($($row.Name)): unknown Method '$($row.Method)'" }
-    elseif (($row.Method -eq 'winget' -or $row.Method -eq 'store') -and -not $row.Id) { $badRows += "line ${line} ($($row.Name)): $($row.Method) row has no Id" }
-    elseif (($row.Method -eq 'url' -or $row.Method -eq 'page' -or $row.Method -eq 'cmd') -and -not $row.Url) { $badRows += "line ${line} ($($row.Name)): $($row.Method) row has no Url" }
+    $label = "line ${line} ($($row.Name))"
+    $method = $row.Method
+    if ($ValidMethods -notcontains $method) { $badRows += "${label}: unknown Method '$method'"; continue }
+    if (($method -eq 'winget' -or $method -eq 'store') -and -not $row.Id) { $badRows += "${label}: $method row has no Id" }
+    if ($method -eq 'github' -and $row.Id -notmatch '^[\w.-]+/[\w.-]+$') { $badRows += "${label}: github row needs Id as owner/repo" }
+    if (($method -eq 'url' -or $method -eq 'scrape' -or $method -eq 'cmd') -and -not $row.Url) { $badRows += "${label}: $method row has no Url" }
+    if ($method -eq 'page' -and -not $row.Page -and -not $row.Url) { $badRows += "${label}: page row has no Page link" }
+    if ($method -eq 'github' -or $method -eq 'scrape') {
+        if (-not $row.Pattern) {
+            $badRows += "${label}: $method row has no Pattern"
+        }
+        else {
+            try { [void][regex]::new($row.Pattern) } catch { $badRows += "${label}: Pattern is not a valid regular expression" }
+        }
+    }
+    if ($method -ne 'cmd') {
+        foreach ($linkColumn in @('Url', 'Page')) {
+            $value = $row.$linkColumn
+            if ($value -and $value -notmatch '^https?://') { $badRows += "${label}: $linkColumn must start with http:// or https://" }
+        }
+    }
 }
 if ($badRows.Count -gt 0) {
     Write-Host 'Catalog has invalid rows:' -ForegroundColor Red
@@ -560,34 +893,57 @@ if ($badRows.Count -gt 0) {
 # -ValidateCatalog: check every ID and link, install nothing
 # ---------------------------------------------------------------------------------------------
 if ($ValidateCatalog) {
-    Write-Banner 'Validating catalog (nothing will be installed)'
+    Write-Banner 'Validating catalog (nothing will be installed or downloaded)'
     $dead = @()
     $blocked = @()
     foreach ($row in $catalog) {
+        $problem = $null
+        $blockedUrl = $null
+        $shown = ''
         if ($row.Method -eq 'winget') {
             $r = Invoke-Winget @('search', '--id', $row.Id, '-e', '--source', 'winget', '--accept-source-agreements', '--disable-interactivity')
             # Use the exit code, not the text: winget truncates long IDs in its table output.
-            if ($r.ExitCode -ne 0 -or $r.Output -match 'No package found') {
-                $dead += "winget  $($row.Name)  [$($row.Id)]"
-                Write-Host "  DEAD  $($row.Name)  [$($row.Id)]" -ForegroundColor Red
+            if ($r.ExitCode -ne 0 -or $r.Output -match 'No package found') { $problem = "winget id $($row.Id) not found" }
+        }
+        elseif ($row.Method -eq 'store') {
+            $r = Invoke-Winget @('show', '--id', $row.Id, '-e', '--source', 'msstore', '--accept-source-agreements', '--disable-interactivity')
+            if ($r.ExitCode -ne 0 -or $r.Output -match 'No package found') { $problem = "Store id $($row.Id) not found" }
+        }
+        elseif ($DownloadMethods -contains $row.Method) {
+            try {
+                $url = Resolve-DownloadUrl $row
+                $link = Test-Link $url
+                if ($link.State -eq 'dead') { $problem = "download is dead: $url" }
+                elseif ($link.State -eq 'blocked') { $blockedUrl = $url }
+                else { $shown = [Uri]::UnescapeDataString(([Uri]$url).Segments[-1]) }
             }
-            else {
-                Write-Host "  ok    $($row.Name)" -ForegroundColor DarkGray
+            catch {
+                $problem = $_.Exception.Message
             }
         }
-        elseif ($row.Method -eq 'page' -or $row.Method -eq 'url') {
-            $link = Test-Link $row.Url
-            if ($link.State -eq 'ok') {
-                Write-Host "  ok    $($row.Name)" -ForegroundColor DarkGray
-            }
-            elseif ($link.State -eq 'blocked') {
-                $blocked += "$($row.Name)  [$($row.Url)]"
-                Write-Host "  ??    $($row.Name)  (site blocks automated checks)" -ForegroundColor Yellow
-            }
-            else {
-                $dead += "link    $($row.Name)  [$($row.Url)]  $($link.Detail)"
-                Write-Host "  DEAD  $($row.Name)  [$($row.Url)]" -ForegroundColor Red
-            }
+        elseif ($row.Method -eq 'page') {
+            $target = Get-FallbackLink $row
+            $link = Test-Link $target
+            if ($link.State -eq 'dead') { $problem = "link is dead: $target" }
+            elseif ($link.State -eq 'blocked') { $blockedUrl = $target }
+        }
+        else {
+            continue
+        }
+
+        if ($problem) {
+            $dead += "$($row.Name): $problem"
+            Write-Host "  DEAD  $($row.Name) - $problem" -ForegroundColor Red
+        }
+        elseif ($blockedUrl) {
+            $blocked += "$($row.Name)  [$blockedUrl]"
+            Write-Host "  ??    $($row.Name)  (site blocks automated checks)" -ForegroundColor Yellow
+        }
+        elseif ($shown) {
+            Write-Host "  ok    $($row.Name)  -> $shown" -ForegroundColor DarkGray
+        }
+        else {
+            Write-Host "  ok    $($row.Name)" -ForegroundColor DarkGray
         }
     }
     Write-Host ''
@@ -616,9 +972,13 @@ if (-not $Mode) {
         exit 1
     }
     Write-Host ''
-    Write-Host '  [1] Install now           - winget installs silently'
-    Write-Host "  [2] Stage installers only - download to $StagingRoot"
-    Write-Host '  [3] Both                  - install what it can, stage the rest'
+    Write-Host '  [1] Install now    - install apps silently with winget'
+    Write-Host '  [2] Download only  - save installers to the folder below, install nothing'
+    Write-Host '  [3] Both           - install apps, and save the installer for any install that fails'
+    Write-Host ''
+    Write-Host "  Folder: $StagingRoot" -ForegroundColor DarkGray
+    Write-Host '  In every mode, apps marked "Download" are saved there, and apps that need a sign-in' -ForegroundColor DarkGray
+    Write-Host '  are listed on a page of links that opens in your browser.' -ForegroundColor DarkGray
     Write-Host ''
     do { $Mode = (Read-Host 'Choice').Trim() } while (@('1', '2', '3') -notcontains $Mode)
 }
@@ -654,15 +1014,60 @@ if ($selection.Count -eq 0) {
     exit 0
 }
 
-# Install Node before anything that depends on it (cmd rows such as npm globals run last).
-$methodOrder = @{ 'winget' = 0; 'store' = 1; 'url' = 2; 'page' = 3; 'cmd' = 4 }
+# Installs run first (so Node.js exists before npm commands), then downloads, links, and commands.
+$methodOrder = @{ 'winget' = 0; 'store' = 1; 'url' = 2; 'github' = 2; 'scrape' = 2; 'page' = 3; 'cmd' = 4 }
 # @() matters: sorting a single row yields a bare object, which has no .Count in PowerShell 5.1.
 $selection = @($selection | Sort-Object @{ Expression = { $methodOrder[$_.Method] } }, Name)
 
 New-Item -ItemType Directory -Force -Path $StagingRoot | Out-Null
 $logDir = Join-Path $StagingRoot 'logs'
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null
-$manualFile = Join-Path $StagingRoot 'ManualDownloads.txt'
+$linksFile = Join-Path $StagingRoot 'Sign-in-and-download.html'
+
+$links = New-Object System.Collections.Generic.List[object]
+$linkNames = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+
+function Add-ManualLink {
+    # Every ticked app ends up installed, downloaded, or on the links page - never silently dropped.
+    param($Row, [string]$Reason)
+    if (-not $script:linkNames.Add($Row.Name)) { return }
+    $command = ''
+    $url = ''
+    if ($Row.Method -eq 'cmd') { $command = $Row.Url } else { $url = Get-FallbackLink $Row }
+    $script:links.Add([pscustomobject]@{
+            Name     = $Row.Name
+            Category = $Row.Category
+            Url      = $url
+            Command  = $command
+            Reason   = $Reason
+            Notes    = $Row.Notes
+        })
+}
+
+foreach ($row in $selection) {
+    if ($row.Method -eq 'page') {
+        Add-ManualLink $row 'This site needs a browser or a sign-in, so it can''t be downloaded automatically.'
+    }
+    elseif ($row.Method -eq 'store' -and -not $doInstall) {
+        Add-ManualLink $row 'Microsoft Store apps can''t be saved as installer files - install it from the Store.'
+    }
+    elseif ($row.Method -eq 'cmd' -and -not $doInstall) {
+        Add-ManualLink $row 'Run this command once Node.js is installed.'
+    }
+}
+
+# Opened straight after the picker, so sign-ins can happen while installs and downloads run.
+$linksShown = 0
+if ($links.Count -gt 0) {
+    Write-LinksPage -Items $links -Path $linksFile
+    $linksShown = $links.Count
+    Write-Host ''
+    Write-Host ('{0} app(s) need you to sign in or download them yourself: {1}' -f $links.Count, $linksFile) -ForegroundColor Yellow
+    if (-not $NoOpen) {
+        Open-UserFile $linksFile
+        Write-Host 'That page has opened in your browser.' -ForegroundColor Yellow
+    }
+}
 
 Write-Banner ("Processing {0} app(s)" -f $selection.Count)
 
@@ -670,7 +1075,6 @@ Write-Banner ("Processing {0} app(s)" -f $selection.Count)
 # Execute
 # ---------------------------------------------------------------------------------------------
 $results = @()
-$manual = @()
 $index = 0
 
 foreach ($row in $selection) {
@@ -679,124 +1083,136 @@ foreach ($row in $selection) {
     Write-Host ("[{0}/{1}] {2}" -f $index, $selection.Count, $row.Name) -ForegroundColor White
 
     try {
-        switch ($row.Method) {
-            'winget' {
-                if ($doInstall) {
-                    $present = Invoke-Winget @('list', '--id', $row.Id, '-e', '--accept-source-agreements', '--disable-interactivity')
-                    # Exit code only: long IDs are truncated in winget's table output.
-                    if ($present.ExitCode -eq 0) {
-                        Write-Host '  already installed - skipped' -ForegroundColor DarkGray
-                        $results += New-Result $row 'Skipped' 'Already installed'
-                    }
-                    else {
-                        Write-Host '  installing...' -ForegroundColor Gray
-                        $r = Invoke-Winget @('install', '--id', $row.Id, '-e', '--silent',
-                            '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity')
-                        if ($r.ExitCode -eq 0) {
-                            Write-Host '  installed' -ForegroundColor Green
-                            $results += New-Result $row 'Installed' ''
-                        }
-                        elseif ($r.Output -match 'already installed|No available upgrade|No applicable upgrade') {
-                            Write-Host '  already installed - skipped' -ForegroundColor DarkGray
-                            $results += New-Result $row 'Skipped' 'Already installed'
-                        }
-                        else {
-                            $detail = Get-WingetFailureDetail $r
-                            Write-Host "  FAILED - $detail" -ForegroundColor Red
-                            $results += New-Result $row 'Failed' $detail
-                        }
-                    }
+        if ($row.Method -eq 'winget') {
+            if ($doInstall) {
+                $present = Invoke-Winget @('list', '--id', $row.Id, '-e', '--accept-source-agreements', '--disable-interactivity')
+                # Exit code only: long IDs are truncated in winget's table output.
+                if ($present.ExitCode -eq 0) {
+                    Write-Host '  already installed - skipped' -ForegroundColor DarkGray
+                    $results += New-Result $row 'Skipped' 'Already installed'
                 }
-                if ($doStage -and -not $doInstall) {
-                    $dest = Join-Path $StagingRoot (Get-SafeName $row.Name)
-                    New-Item -ItemType Directory -Force -Path $dest | Out-Null
-                    Write-Host '  downloading installer...' -ForegroundColor Gray
-                    $r = Invoke-Winget @('download', '--id', $row.Id, '-e', '-d', $dest,
-                        '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity')
-                    if ($r.ExitCode -eq 0) {
-                        Write-Host "  staged -> $dest" -ForegroundColor Green
-                        $results += New-Result $row 'Staged' $dest
-                    }
-                    else {
-                        # Some packages forbid downloading the installer outside an install.
-                        $detail = Get-WingetFailureDetail $r
-                        Write-Host "  could not stage - $detail" -ForegroundColor Yellow
-                        $manual += $row
-                        $results += New-Result $row 'Manual' "winget download refused ($detail)"
-                    }
-                }
-            }
-
-            'store' {
-                if ($doInstall) {
-                    Write-Host '  installing from Microsoft Store...' -ForegroundColor Gray
-                    $r = Invoke-Winget @('install', '--id', $row.Id, '-s', 'msstore',
+                else {
+                    Write-Host '  installing...' -ForegroundColor Gray
+                    $r = Invoke-Winget @('install', '--id', $row.Id, '-e', '--silent',
                         '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity')
                     if ($r.ExitCode -eq 0) {
                         Write-Host '  installed' -ForegroundColor Green
                         $results += New-Result $row 'Installed' ''
                     }
+                    elseif ($r.Output -match 'already installed|No available upgrade|No applicable upgrade') {
+                        Write-Host '  already installed - skipped' -ForegroundColor DarkGray
+                        $results += New-Result $row 'Skipped' 'Already installed'
+                    }
                     else {
                         $detail = Get-WingetFailureDetail $r
-                        Write-Host "  FAILED - $detail" -ForegroundColor Red
-                        $results += New-Result $row 'Failed' $detail
+                        Write-Host "  install FAILED - $detail" -ForegroundColor Red
+                        $saved = $null
+                        if ($doStage) { $saved = Save-WingetInstaller $row }
+                        if ($saved) {
+                            $results += New-Result $row 'Downloaded' "Install failed ($detail); installer saved to $saved"
+                        }
+                        else {
+                            Add-ManualLink $row "The automatic install failed ($detail)."
+                            Write-Host '  added to the links page' -ForegroundColor Yellow
+                            $results += New-Result $row 'Failed' $detail
+                        }
                     }
+                }
+            }
+            else {
+                $saved = Save-WingetInstaller $row
+                if ($saved) {
+                    $results += New-Result $row 'Downloaded' $saved
                 }
                 else {
-                    # Store packages cannot be downloaded as standalone installers.
-                    Write-Host '  Store app - recorded for manual install' -ForegroundColor Yellow
-                    $manual += $row
-                    $results += New-Result $row 'Manual' 'Store apps cannot be staged'
+                    Add-ManualLink $row 'winget couldn''t download this installer.'
+                    Write-Host '  added to the links page' -ForegroundColor Yellow
+                    $results += New-Result $row 'Link' 'winget download refused'
                 }
             }
-
-            'url' {
-                # Never auto-run a raw installer: unknown silent switches can hang the whole batch.
-                $dest = Join-Path $StagingRoot (Get-SafeName $row.Name)
-                New-Item -ItemType Directory -Force -Path $dest | Out-Null
-                $fileName = [IO.Path]::GetFileName(([Uri]$row.Url).AbsolutePath)
-                if (-not $fileName) { $fileName = (Get-SafeName $row.Name) + '.exe' }
-                $outFile = Join-Path $dest $fileName
-                Write-Host '  downloading...' -ForegroundColor Gray
-                Invoke-WebRequest -Uri $row.Url -OutFile $outFile -UseBasicParsing
-                Write-Host "  staged -> $outFile (run it manually)" -ForegroundColor Green
-                $results += New-Result $row 'Staged' $outFile
-            }
-
-            'cmd' {
-                if ($doInstall) {
-                    # Refresh PATH so tools installed earlier in this run (e.g. Node) are found.
-                    $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' +
-                        [Environment]::GetEnvironmentVariable('Path', 'User')
-                    Write-Host "  running: $($row.Url)" -ForegroundColor Gray
-                    $cmdOutput = & cmd.exe /c $row.Url 2>&1 | Out-String
-                    if ($LASTEXITCODE -eq 0) {
-                        Write-Host '  done' -ForegroundColor Green
-                        $results += New-Result $row 'Installed' $row.Url
-                    }
-                    else {
-                        $last = ($cmdOutput -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -Last 1)
-                        Write-Host "  FAILED (exit $LASTEXITCODE) - $last" -ForegroundColor Red
-                        $results += New-Result $row 'Failed' ("exit {0}: {1}" -f $LASTEXITCODE, $last)
-                    }
+        }
+        elseif ($row.Method -eq 'store') {
+            if ($doInstall) {
+                Write-Host '  installing from the Microsoft Store...' -ForegroundColor Gray
+                $r = Invoke-Winget @('install', '--id', $row.Id, '-s', 'msstore',
+                    '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity')
+                if ($r.ExitCode -eq 0) {
+                    Write-Host '  installed' -ForegroundColor Green
+                    $results += New-Result $row 'Installed' ''
+                }
+                elseif ($r.Output -match 'already installed|No available upgrade|No applicable upgrade') {
+                    Write-Host '  already installed - skipped' -ForegroundColor DarkGray
+                    $results += New-Result $row 'Skipped' 'Already installed'
                 }
                 else {
-                    Write-Host '  command - recorded for later' -ForegroundColor Yellow
-                    $manual += $row
-                    $results += New-Result $row 'Manual' "Run later: $($row.Url)"
+                    $detail = Get-WingetFailureDetail $r
+                    Write-Host "  install FAILED - $detail" -ForegroundColor Red
+                    Add-ManualLink $row "The Microsoft Store install failed ($detail)."
+                    Write-Host '  added to the links page' -ForegroundColor Yellow
+                    $results += New-Result $row 'Failed' $detail
                 }
             }
-
-            'page' {
-                Write-Host '  manual download - added to ManualDownloads.txt' -ForegroundColor Yellow
-                $manual += $row
-                $results += New-Result $row 'Manual' $row.Url
+            else {
+                Write-Host '  Store app - on the links page' -ForegroundColor Yellow
+                $results += New-Result $row 'Link' 'Store apps cannot be saved as installers'
             }
+        }
+        elseif ($DownloadMethods -contains $row.Method) {
+            # Downloaded in every mode: these apps have no silent install, so the file is the goal.
+            Write-Host '  finding the latest download...' -ForegroundColor Gray
+            $url = Resolve-DownloadUrl $row
+            $folder = Join-Path $StagingRoot (Get-SafeName $row.Name)
+            $download = Save-Download -Url $url -Folder $folder -Label $row.Name
+            $savedTo = $download.Path
+            if ($download.Reused) {
+                Write-Host '  already downloaded' -ForegroundColor DarkGray
+            }
+            if ([IO.Path]::GetExtension($savedTo) -eq '.zip') {
+                Write-Host '  extracting...' -ForegroundColor Gray
+                $savedTo = Expand-DownloadedZip $savedTo
+            }
+            Write-Host "  downloaded -> $savedTo" -ForegroundColor Green
+            $results += New-Result $row 'Downloaded' $savedTo
+        }
+        elseif ($row.Method -eq 'cmd') {
+            if ($doInstall) {
+                # Refresh PATH so tools installed earlier in this run (e.g. Node) are found.
+                $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' +
+                [Environment]::GetEnvironmentVariable('Path', 'User')
+                Write-Host "  running: $($row.Url)" -ForegroundColor Gray
+                $cmdOutput = & cmd.exe /c $row.Url 2>&1 | Out-String
+                if ($LASTEXITCODE -eq 0) {
+                    Write-Host '  done' -ForegroundColor Green
+                    $results += New-Result $row 'Installed' $row.Url
+                }
+                else {
+                    $last = ($cmdOutput -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -Last 1)
+                    Write-Host "  FAILED (exit $LASTEXITCODE) - $last" -ForegroundColor Red
+                    Add-ManualLink $row "The command failed (exit $LASTEXITCODE)."
+                    $results += New-Result $row 'Failed' ("exit {0}: {1}" -f $LASTEXITCODE, $last)
+                }
+            }
+            else {
+                Write-Host '  command - on the links page' -ForegroundColor Yellow
+                $results += New-Result $row 'Link' "Run later: $($row.Url)"
+            }
+        }
+        elseif ($row.Method -eq 'page') {
+            Write-Host '  needs a sign-in or browser - on the links page' -ForegroundColor Yellow
+            $results += New-Result $row 'Link' (Get-FallbackLink $row)
         }
     }
     catch {
-        Write-Host "  FAILED - $($_.Exception.Message)" -ForegroundColor Red
-        $results += New-Result $row 'Failed' $_.Exception.Message
+        $message = $_.Exception.Message
+        Write-Host "  FAILED - $message" -ForegroundColor Red
+        try {
+            Add-ManualLink $row "It couldn't be done automatically: $message"
+            Write-Host '  added to the links page so you can get it yourself' -ForegroundColor Yellow
+        }
+        catch {
+            # Finding a fallback link must never hide the original failure.
+        }
+        $results += New-Result $row 'Failed' $message
     }
 }
 
@@ -807,49 +1223,54 @@ $stamp = Get-Date -Format 'yyyy-MM-dd_HHmmss'
 $logFile = Join-Path $logDir "run-$stamp.csv"
 $results | Export-Csv -LiteralPath $logFile -NoTypeInformation -Encoding UTF8
 
-if ($manual.Count -gt 0) {
-    $lines = @(
-        "PC Rebuild - manual downloads ($stamp)",
-        'These could not be installed or staged automatically.',
-        ''
-    )
-    foreach ($m in $manual) {
-        $lines += $m.Name
-        if ($m.Method -eq 'cmd') { $lines += "  Command: $($m.Url)" }
-        elseif ($m.Url) { $lines += "  $($m.Url)" }
-        elseif ($m.Id) { $lines += "  winget id: $($m.Id)" }
-        if ($m.Notes) { $lines += "  Note: $($m.Notes)" }
-        $lines += ''
+if ($links.Count -gt 0) {
+    Write-LinksPage -Items $links -Path $linksFile
+    if ($links.Count -ne $linksShown) {
+        Write-Host ''
+        if ($linksShown -gt 0) {
+            Write-Host 'Some apps failed and were added to the links page, which has been updated.' -ForegroundColor Yellow
+        }
+        if (-not $NoOpen) { Open-UserFile $linksFile }
     }
-    $lines | Out-File -LiteralPath $manualFile -Encoding UTF8
 }
 
 Write-Banner 'Summary'
-foreach ($status in @('Installed', 'Staged', 'Skipped', 'Manual', 'Failed')) {
+$statusLabels = [ordered]@{
+    'Installed'  = 'Installed'
+    'Downloaded' = 'Downloaded'
+    'Skipped'    = 'Already installed'
+    'Link'       = 'On links page'
+    'Failed'     = 'Failed'
+}
+foreach ($status in $statusLabels.Keys) {
     $count = @($results | Where-Object { $_.Status -eq $status }).Count
     if ($count -gt 0) {
         $colour = 'Gray'
-        if ($status -eq 'Installed' -or $status -eq 'Staged') { $colour = 'Green' }
-        elseif ($status -eq 'Manual') { $colour = 'Yellow' }
+        if ($status -eq 'Installed' -or $status -eq 'Downloaded') { $colour = 'Green' }
+        elseif ($status -eq 'Link') { $colour = 'Yellow' }
         elseif ($status -eq 'Failed') { $colour = 'Red' }
-        Write-Host ('  {0,-10} {1}' -f $status, $count) -ForegroundColor $colour
+        Write-Host ('  {0,-18} {1}' -f $statusLabels[$status], $count) -ForegroundColor $colour
     }
 }
 
 $failed = @($results | Where-Object { $_.Status -eq 'Failed' })
 if ($failed.Count -gt 0) {
     Write-Host ''
-    Write-Host 'Failures:' -ForegroundColor Red
+    Write-Host 'Failures (each one is on the links page):' -ForegroundColor Red
     $failed | ForEach-Object { Write-Host "  $($_.Name) - $($_.Detail)" -ForegroundColor Red }
 }
 
 Write-Host ''
 Write-Host "Log: $logFile"
-if ($manual.Count -gt 0) {
-    Write-Host "Manual downloads: $manualFile" -ForegroundColor Yellow
-    if (Test-CanPrompt) {
-        $open = Read-Host 'Open the manual download list now? [Y/n]'
-        if ($open -notmatch '^[Nn]') { Start-Process notepad.exe -ArgumentList ('"{0}"' -f $manualFile) }
+if ($links.Count -gt 0) {
+    Write-Host "Links page: $linksFile" -ForegroundColor Yellow
+}
+$downloadedCount = @($results | Where-Object { $_.Status -eq 'Downloaded' }).Count
+if ($downloadedCount -gt 0) {
+    Write-Host "Downloaded installers: $StagingRoot" -ForegroundColor Green
+    if (-not $NoOpen -and (Test-CanPrompt)) {
+        $open = Read-Host 'Open the downloads folder now? [Y/n]'
+        if ($open -notmatch '^[Nn]') { Open-UserFile $StagingRoot }
     }
 }
 

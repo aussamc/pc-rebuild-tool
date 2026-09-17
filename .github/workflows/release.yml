@@ -42,6 +42,7 @@ jobs:
           1. Download **Reinstall.exe** below.
           2. Double-click it. Windows SmartScreen will say *Windows protected your PC* because the exe is not code-signed: click **More info**, then **Run anyway**.
           3. Accept the UAC prompt and pick a mode. Click each app you want to tick it, then press **Continue**.
+          4. Installers for apps marked *Download* are saved to `Downloads\PC-Rebuild-Installers`. Apps that need a sign-in open on a page of links in your browser.
 
           Needs only what Windows 11 ships with (PowerShell 5.1, winget, Windows Forms).
 
