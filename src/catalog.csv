@@ -1,0 +1,179 @@
+Name,Category,Source,Method,Id,Url,Notes
+Google Chrome,Browsers,Installed,winget,Google.Chrome,,
+Microsoft Edge,Browsers,Installed,winget,Microsoft.Edge,,Ships with Windows - usually no action needed
+DuckDuckGo Browser,Browsers,Installed,winget,DuckDuckGo.DesktopBrowser,,
+Discord,Messaging,Installed,winget,Discord.Discord,,
+Slack,Messaging,Installed,winget,SlackTechnologies.Slack,,
+Microsoft Teams,Messaging,Installed,winget,Microsoft.Teams,,
+Outlook (new),Messaging,Installed,winget,Microsoft.Outlook,,
+WhatsApp,Messaging,Installed,page,,https://apps.microsoft.com/detail/9NKSQGP7F2NH,Microsoft Store only
+iTunes,Media,Installed,winget,Apple.iTunes,,Also installs Apple Mobile Device Support and Bonjour
+VLC media player,Media,Installed,winget,VideoLAN.VLC,,
+Spotify,Media,Installed,winget,Spotify.Spotify,,Installer may refuse to run as admin - if it fails install from spotify.com normally
+Jellyfin Media Player,Media,Installed,winget,Jellyfin.JellyfinMediaPlayer,,
+Inkscape,Imaging,Installed,winget,Inkscape.Inkscape,,
+FastStone Image Viewer,Imaging,Installed,winget,FastStone.Viewer,,
+Affinity,Imaging,Installed,winget,Canva.Affinity,,Licensed - sign in after install
+Adobe Acrobat Reader,Documents,Installed,winget,Adobe.Acrobat.Reader.64-bit,,
+Adobe Acrobat Pro,Documents,Installed,page,,https://account.adobe.com/apps,Licensed - download from Adobe account
+Microsoft 365,Documents,Installed,page,,https://www.microsoft365.com/,Licensed - sign in then Install apps
+Microsoft 365 Copilot,Documents,Installed,winget,Microsoft.365Copilot,,
+Grammarly,Documents,Installed,winget,Grammarly.Grammarly,,
+Visual Studio Code,Dev,Installed,winget,Microsoft.VisualStudioCode,,Enable Settings Sync to restore extensions
+Git,Dev,Installed,winget,Git.Git,,
+GitHub CLI,Dev,Installed,winget,GitHub.cli,,
+GitHub Desktop,Dev,Installed,winget,GitHub.GitHubDesktop,,
+Node.js LTS,Dev,Installed,winget,OpenJS.NodeJS.LTS,,Install before openclaw
+openclaw (npm global),Dev,Installed,cmd,,npm install -g openclaw,Needs Node.js - open a new window after installing Node
+Python 3.10,Dev,Installed,winget,Python.Python.3.10,,
+Docker Desktop,Dev,Installed,winget,Docker.DockerDesktop,,Reboot required - enables WSL2
+Windows Terminal,Dev,Installed,winget,Microsoft.WindowsTerminal,,
+Windows Subsystem for Linux,Dev,Installed,winget,Microsoft.WSL,,
+.NET SDK 10,Dev,Installed,winget,Microsoft.DotNet.SDK.10,,
+Pandoc,Dev,Installed,winget,JohnMacFarlane.Pandoc,,
+Graphviz,Dev,Installed,winget,Graphviz.Graphviz,,
+Claude,Dev,Installed,winget,Anthropic.Claude,,
+Tailscale,Homelab,Installed,winget,Tailscale.Tailscale,,
+PuTTY,Homelab,Installed,winget,PuTTY.PuTTY,,Export saved sessions before wiping
+WinSCP,Homelab,Installed,winget,WinSCP.WinSCP,,Export saved sessions before wiping
+Cyberduck,Homelab,Installed,winget,Iterate.Cyberduck,,
+Wireshark,Homelab,Installed,winget,WiresharkFoundation.Wireshark,,Installer offers Npcap - accept it
+Angry IP Scanner,Homelab,Installed,winget,angryziber.AngryIPScanner,,
+Synology Image Assistant,Homelab,Installed,winget,Synology.ImageAssistant,,
+Synology Surveillance Station Client,Homelab,Installed,winget,Synology.SurveillanceStationClient,,
+Jellyfin Server,Homelab,Installed,winget,Jellyfin.Server,,Main Jellyfin runs on the NAS - desktop copy may not be needed
+Plex Media Server,Homelab,Installed,winget,Plex.PlexMediaServer,,
+Sonarr,Homelab,Installed,winget,TeamSonarr.Sonarr,,
+Scrypted,Homelab,Installed,page,,https://www.scrypted.app/,Not in winget - desktop app download
+qBittorrent,Utilities,Installed,winget,qBittorrent.qBittorrent,,
+PowerToys,Utilities,Installed,winget,Microsoft.PowerToys,,
+Everything,Utilities,Installed,winget,voidtools.Everything,,
+EverythingPT (PowerToys plugin),Utilities,Installed,page,,https://github.com/lin-ycv/EverythingPowerToys/releases,Needs PowerToys and Everything first
+EarTrumpet,Utilities,Installed,winget,File-New-Project.EarTrumpet,,
+CrystalDiskInfo,Utilities,Installed,winget,CrystalDewWorld.CrystalDiskInfo,,
+dupeGuru,Utilities,Installed,winget,DupeGuru.DupeGuru,,
+balenaEtcher,Utilities,Installed,winget,Balena.Etcher,,
+WinMerge,Utilities,Installed,winget,WinMerge.WinMerge,,
+FileBot,Utilities,Installed,winget,PointPlanck.FileBot,,Licensed - have licence file ready
+Proton VPN,Utilities,Installed,winget,Proton.ProtonVPN,,
+fHash,Utilities,Installed,page,,https://apps.microsoft.com/search?query=fHash,Microsoft Store only
+7-Zip,Compression,Installed,winget,7zip.7zip,,
+WinRAR,Compression,Installed,winget,RARLab.WinRAR,,Licensed - copy rarreg.key into install folder
+OneDrive,Storage,Installed,winget,Microsoft.OneDrive,,Ships with Windows - usually no action needed
+Autodesk Fusion,CAD-Electronics,Installed,winget,Autodesk.Fusion,,Sign in with Autodesk account
+SketchUp 2024,CAD-Electronics,Installed,page,,https://www.sketchup.com/en/download/all,Licensed - not in winget
+KiCad,CAD-Electronics,Installed,winget,KiCad.KiCad,,
+EasyEDA,CAD-Electronics,Installed,winget,JLC.EasyEDA,,
+EasyEDA Pro,CAD-Electronics,Installed,winget,JLC.EasyEDA.Pro,,
+Arduino IDE,CAD-Electronics,Installed,winget,ArduinoSA.IDE.stable,,
+Pinegrow Web Editor,CAD-Electronics,Installed,page,,https://pinegrow.com/download,Licensed - not in winget
+REAPER,Audio-AV,Installed,winget,Cockos.REAPER,,Back up REAPER resource folder (Options - Show resource path)
+ProPresenter,Audio-AV,Installed,winget,RenewedVision.ProPresenter,,Licensed - back up library before wiping
+SQ MixPad,Audio-AV,Installed,winget,Allen&Heath.SQMixPad,,
+NDI Runtime,Audio-AV,Installed,winget,NDI.NDIRuntime,,
+FlexASIO,Audio-AV,Installed,winget,dechamps.FlexASIO,,
+CodeMeter Runtime Kit,Audio-AV,Installed,winget,Wibu-Systems.CodeMeterRuntimeKit,,Dongle licensing - needed by protected apps
+Valhalla Supermassive,Audio-AV,Installed,page,,https://valhalladsp.com/shop/reverb/valhalla-supermassive/,Free plugin - not in winget
+Valhalla Space Modulator,Audio-AV,Installed,page,,https://valhalladsp.com/shop/modulation/valhalla-space-modulator/,Free plugin - not in winget
+TDR Kotelnikov,Audio-AV,Installed,page,,https://www.tokyodawn.net/tdr-kotelnikov/,Tokyo Dawn Labs plugin
+TDR Molotok,Audio-AV,Installed,page,,https://www.tokyodawn.net/tdr-molotok/,Tokyo Dawn Labs plugin
+TDR Nova,Audio-AV,Installed,page,,https://www.tokyodawn.net/tdr-nova/,Tokyo Dawn Labs plugin
+TDR Prism,Audio-AV,Installed,page,,https://www.tokyodawn.net/tdr-prism/,Tokyo Dawn Labs plugin
+TDR VOS SlickEQ,Audio-AV,Installed,page,,https://www.tokyodawn.net/tdr-vos-slickeq/,Tokyo Dawn Labs plugin
+DC1A3,Audio-AV,Installed,page,,https://klanghelm.com/contents/products/DC1A.php,Klanghelm free compressor
+ONYX (Obsidian Control Systems),Audio-AV,Installed,page,,https://obsidiancontrol.com/onyx,Includes Obsidian driver package
+MantraEditor (LSC),Audio-AV,Installed,page,,https://www.lsccontrol.com.au/,LSC lighting editor
+NVIDIA App and drivers,Peripherals,Installed,page,,https://www.nvidia.com/en-us/software/nvidia-app/,Installs graphics driver and HD audio driver
+Corsair iCUE 5,Peripherals,Installed,winget,Corsair.iCUE.5,,
+Intel Driver & Support Assistant,Peripherals,Installed,winget,Intel.IntelDriverAndSupportAssistant,,
+Brother iPrint&Scan,Peripherals,Installed,winget,Brother.iPrintScan,,
+Gigabyte motherboard utilities,Peripherals,Installed,page,,https://www.gigabyte.com/Support,@BIOS / APP Center / EasyTune - only if used
+PC Volume Controller Dashboard,Peripherals,Installed,page,,https://github.com/aussamc,Your own project - install from its repo
+Steam,Games-Launchers,Installed,winget,Valve.Steam,,Re-downloads Steam library (CS2 / GTA V / KSP / Cities Skylines etc)
+Epic Games Launcher,Games-Launchers,Installed,winget,EpicGames.EpicGamesLauncher,,
+EA app,Games-Launchers,Installed,winget,ElectronicArts.EADesktop,,
+Ubisoft Connect,Games-Launchers,Installed,winget,Ubisoft.Connect,,
+Rockstar Games Launcher,Games-Launchers,Installed,winget,RockstarGames.Launcher,,
+Paradox Launcher,Games-Launchers,Installed,winget,ParadoxInteractive.ParadoxLauncher,,
+VALORANT (Asia-Pacific),Games-Launchers,Installed,winget,RiotGames.Valorant.AP,,Installs Riot Client and Vanguard - reboot required
+FACEIT,Games-Launchers,Installed,winget,FACEITLTD.FACEITClient,,
+FACEIT Anti-Cheat,Games-Launchers,Installed,winget,FACEITLTD.FACEITAC,,
+Minecraft Launcher,Games-Launchers,Installed,winget,Mojang.MinecraftLauncher,,
+Beyond All Reason,Games-Launchers,Installed,winget,Beyond-All-Reason.Beyond-All-Reason,,
+Firefox,Browsers,Suggested,winget,Mozilla.Firefox,,
+Firefox ESR,Browsers,Suggested,winget,Mozilla.Firefox.ESR,,
+Opera,Browsers,Suggested,winget,Opera.Opera,,
+Brave,Browsers,Suggested,winget,Brave.Brave,,
+Vivaldi,Browsers,Suggested,winget,Vivaldi.Vivaldi,,
+Zoom,Messaging,Suggested,winget,Zoom.Zoom,,
+Thunderbird,Messaging,Suggested,winget,Mozilla.Thunderbird,,
+Pidgin,Messaging,Suggested,winget,Pidgin.Pidgin,,
+Trillian,Messaging,Suggested,winget,CeruleanStudios.Trillian,,
+AIMP,Media,Suggested,winget,AIMP.AIMP,,
+foobar2000,Media,Suggested,winget,PeterPawlowski.foobar2000,,
+MusicBee,Media,Suggested,page,,https://getmusicbee.com/downloads/,Not in winget
+MediaMonkey 5,Media,Suggested,winget,VentisMedia.MediaMonkey.5,,
+Audacity,Media,Suggested,winget,Audacity.Audacity,,
+HandBrake,Media,Suggested,winget,HandBrake.HandBrake,,
+K-Lite Codec Pack Standard,Media,Suggested,winget,CodecGuide.K-LiteCodecPack.Standard,,
+GOM Player,Media,Suggested,winget,GOMLab.GOMPlayer,,
+Krita,Imaging,Suggested,winget,KDE.Krita,,
+Blender,Imaging,Suggested,winget,BlenderFoundation.Blender,,
+Paint.NET,Imaging,Suggested,winget,dotPDN.PaintDotNet,,
+GIMP,Imaging,Suggested,winget,GIMP.GIMP,,
+IrfanView,Imaging,Suggested,winget,IrfanSkiljan.IrfanView,,
+XnView MP,Imaging,Suggested,winget,XnSoft.XnViewMP,,
+Greenshot,Imaging,Suggested,winget,Greenshot.Greenshot,,
+ShareX,Imaging,Suggested,winget,ShareX.ShareX,,
+Foxit PDF Reader,Documents,Suggested,winget,Foxit.FoxitReader,,
+LibreOffice,Documents,Suggested,winget,TheDocumentFoundation.LibreOffice,,
+SumatraPDF,Documents,Suggested,winget,SumatraPDF.SumatraPDF,,
+Apache OpenOffice,Documents,Suggested,winget,Apache.OpenOffice,,
+Malwarebytes,Security,Suggested,winget,Malwarebytes.Malwarebytes,,Windows Defender is already built in
+KeePass 2,Security,Suggested,winget,DominikReichl.KeePass,,
+Dropbox,Storage,Suggested,winget,Dropbox.Dropbox,,
+Google Drive for Desktop,Storage,Suggested,winget,Google.GoogleDrive,,
+Evernote,Documents,Suggested,winget,Evernote.Evernote,,
+Google Earth Pro,Utilities,Suggested,winget,Google.EarthPro,,
+NVDA screen reader,Utilities,Suggested,winget,NVAccess.NVDA,,
+AnyDesk,Utilities,Suggested,winget,AnyDesk.AnyDesk,,
+TeamViewer,Utilities,Suggested,winget,TeamViewer.TeamViewer,,
+RealVNC Server,Utilities,Suggested,winget,RealVNC.VNCServer,,
+RealVNC Viewer,Utilities,Suggested,winget,RealVNC.VNCViewer,,
+TightVNC,Utilities,Suggested,winget,GlavSoft.TightVNC,,
+ImgBurn,Utilities,Suggested,winget,LIGHTNINGUK.ImgBurn,,
+TeraCopy,Utilities,Suggested,winget,CodeSector.TeraCopy,,
+Revo Uninstaller,Utilities,Suggested,winget,RevoUninstaller.RevoUninstaller,,
+WinDirStat,Utilities,Suggested,winget,WinDirStat.WinDirStat,,
+WizTree,Utilities,Suggested,winget,AntibodySoftware.WizTree,,
+Glary Utilities,Utilities,Suggested,winget,Glarysoft.GlaryUtilities,,
+Open-Shell,Utilities,Suggested,winget,Open-Shell.Open-Shell-Menu,,
+CCleaner,Utilities,Suggested,winget,Piriform.CCleaner,,Bundles offers in installer - decline extras
+Rufus,Utilities,Suggested,winget,Rufus.Rufus,,
+NTLite,Utilities,Suggested,winget,Nlitesoft.NTLite,,
+Oracle VirtualBox,Utilities,Suggested,winget,Oracle.VirtualBox,,
+PeaZip,Compression,Suggested,winget,Giorgiotani.Peazip,,
+Python 3.13,Dev,Suggested,winget,Python.Python.3.13,,
+Notepad++,Dev,Suggested,winget,Notepad++.Notepad++,,
+Cursor,Dev,Suggested,winget,Anysphere.Cursor,,
+FileZilla,Dev,Suggested,page,,https://filezilla-project.org/download.php?type=client,Not in winget
+Temurin JDK 21,Dev,Suggested,winget,EclipseAdoptium.Temurin.21.JDK,,
+.NET Desktop Runtime 10,Runtimes,Suggested,winget,Microsoft.DotNet.DesktopRuntime.10,,
+.NET Desktop Runtime 9,Runtimes,Installed,winget,Microsoft.DotNet.DesktopRuntime.9,,
+.NET Desktop Runtime 8,Runtimes,Installed,winget,Microsoft.DotNet.DesktopRuntime.8,,
+ASP.NET Core Runtime 9,Runtimes,Installed,winget,Microsoft.DotNet.AspNetCore.9,,
+ASP.NET Core Runtime 8,Runtimes,Installed,winget,Microsoft.DotNet.AspNetCore.8,,
+.NET 8 Hosting Bundle,Runtimes,Installed,winget,Microsoft.DotNet.HostingBundle.8,,
+VC++ Redist 2015+ x64,Runtimes,Installed,winget,Microsoft.VCRedist.2015+.x64,,
+VC++ Redist 2015+ x86,Runtimes,Installed,winget,Microsoft.VCRedist.2015+.x86,,
+VC++ Redist 2013 x64,Runtimes,Installed,winget,Microsoft.VCRedist.2013.x64,,
+VC++ Redist 2013 x86,Runtimes,Installed,winget,Microsoft.VCRedist.2013.x86,,
+VC++ Redist 2012 x64,Runtimes,Installed,winget,Microsoft.VCRedist.2012.x64,,
+VC++ Redist 2012 x86,Runtimes,Installed,winget,Microsoft.VCRedist.2012.x86,,
+VC++ Redist 2010 x64,Runtimes,Installed,winget,Microsoft.VCRedist.2010.x64,,
+VC++ Redist 2010 x86,Runtimes,Installed,winget,Microsoft.VCRedist.2010.x86,,
+VC++ Redist 2008 x86,Runtimes,Installed,winget,Microsoft.VCRedist.2008.x86,,
+DirectX End-User Runtime,Runtimes,Installed,winget,Microsoft.DirectX,,
+NVIDIA PhysX,Runtimes,Installed,winget,Nvidia.PhysX,,
+Microsoft GameInput,Runtimes,Installed,winget,Microsoft.GameInput,,
+Epic Online Services,Runtimes,Installed,winget,EpicGames.EpicOnlineServices,,

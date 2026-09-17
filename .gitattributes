@@ -1,0 +1,3 @@
+# Windows-only tool: keep CRLF everywhere so the script embedded by a local build and by CI is identical.
+* text=auto eol=crlf
+*.exe binary
