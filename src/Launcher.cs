@@ -50,6 +50,14 @@ namespace PcRebuild
                 // Lets the script prefer a catalog.csv sitting next to the exe over the bundled one.
                 start.EnvironmentVariables["PCREBUILD_EXEDIR"] = Path.GetDirectoryName(assembly.Location);
 
+                // The build stamps the release version here; the script shows it in its window.
+                AssemblyInformationalVersionAttribute version = (AssemblyInformationalVersionAttribute)Attribute.GetCustomAttribute(
+                    assembly, typeof(AssemblyInformationalVersionAttribute));
+                if (version != null)
+                {
+                    start.EnvironmentVariables["PCREBUILD_VERSION"] = version.InformationalVersion;
+                }
+
                 using (Process powershell = Process.Start(start))
                 {
                     powershell.WaitForExit();

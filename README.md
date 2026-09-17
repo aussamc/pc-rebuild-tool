@@ -14,7 +14,7 @@ Runs on a stock Windows 11 install. Nothing needs to be installed first.
 ## On a fresh machine
 
 1. In Edge, sign in to github.com and open this repo's **Releases**.
-2. Download **Reinstall.exe** from the latest release.
+2. Download **Reinstall-vX.Y.Z.exe** from the latest release (the version is in the file name).
 3. Double-click it. SmartScreen will say *Windows protected your PC* — the exe isn't code-signed.
    Click **More info → Run anyway**.
 4. Accept the UAC prompt (one prompt for the whole run, not one per app).
@@ -39,13 +39,38 @@ needs you. It stays open while installs and downloads run, and has a tick box pe
 remembers your progress. If something fails part-way through, it is added to the page and the page
 reopens. At the end you get a summary, a CSV log, and an offer to open the downloads folder.
 
+### Progress
+
+While the list is processed, the top of the window shows two progress bars, each with an estimated
+time remaining:
+
+```
+PC Rebuild v0.4.0 - 23 app(s)
+   App 7 of 23   |   6 finished   |   about 14 min left for everything
+   [ooooooooooo                                        ]
+  Installing Visual Studio Code
+     Downloading the installer (110.2 MB)   |   about 25 sec left
+     [oooooooooooooooooooo                             ]
+```
+
+How the estimates work:
+
+- **Downloads the tool does itself** show real bytes and speed.
+- **winget installs:** winget doesn't report progress when its output is captured. The tool reads the
+  installer's size from the server and estimates the download from your measured connection speed,
+  then estimates the install from the installer's size.
+- **The whole list:** the current app's time left, plus an average for each kind of app still queued.
+- Every estimate starts from a sensible default and is recalibrated as apps finish, so the figures
+  get more accurate as the run goes on. Bars never move backwards. An app that runs over its
+  estimate says so rather than showing a negative time.
+
 > The repo is private, so a `irm … | iex` one-liner can't fetch it anonymously. Downloading the
 > release in a signed-in browser is the intended path, and the exe carries everything it needs.
 
 ### Before wiping: stage installers to a USB drive
 
 ```powershell
-.\Reinstall.exe -Mode 2 -StagingRoot E:\Installers
+.\Reinstall-vX.Y.Z.exe -Mode 2 -StagingRoot E:\Installers
 ```
 
 The default staging folder is `%USERPROFILE%\Downloads\PC-Rebuild-Installers` — deliberately **not**
@@ -96,10 +121,10 @@ stale. Downloads are never run automatically.
 
 Find a winget ID with `winget search <name>`.
 
-**Edit without rebuilding:** put a `catalog.csv` in the same folder as `Reinstall.exe` — it
+**Edit without rebuilding:** put a `catalog.csv` in the same folder as `Reinstall-vX.Y.Z.exe` — it
 overrides the bundled copy.
 
-Run `Reinstall.exe -ValidateCatalog` before a rebuild. winget IDs get renamed and vendor sites get
+Run `Reinstall-vX.Y.Z.exe -ValidateCatalog` before a rebuild. winget IDs get renamed and vendor sites get
 redesigned over time, and this catches it while you still have a working machine.
 
 ## Building
@@ -110,7 +135,7 @@ redesigned over time, and this catches it while you still have a working machine
 
 Uses the `csc.exe` bundled with Windows (`%WINDIR%\Microsoft.NET\Framework64\v4.0.30319`), so no SDK
 is needed. The build checks that `Reinstall.ps1` parses and the catalog has no duplicate names, then
-writes `dist\Reinstall.exe` and its SHA256.
+writes `dist\Reinstall-vX.Y.Z.exe` and its SHA256. The version passed to `-Version` goes into the file name, the file properties and the window title.
 
 `src/Launcher.cs` is a small C# host: it extracts the embedded `Reinstall.ps1` and `catalog.csv` to a
 temp folder, runs them under Windows PowerShell, and cleans up. That compiler only supports C# 5.

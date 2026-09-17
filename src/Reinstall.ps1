@@ -29,7 +29,7 @@
     1 = Install now, 2 = Download only, 3 = Both. Prompts if omitted.
 
 .PARAMETER CatalogPath
-    Explicit catalog. Otherwise a catalog.csv beside Reinstall.exe wins, then the bundled copy.
+    Explicit catalog. Otherwise a catalog.csv beside Reinstall-vX.Y.Z.exe wins, then the bundled copy.
 
 .PARAMETER IncludeRuntimes
     Start the picker with VC++ / .NET / DirectX runtime rows shown (hidden by default; they arrive as
@@ -52,11 +52,11 @@
     Do not wait for Enter before closing. Implied when input is redirected.
 
 .EXAMPLE
-    Reinstall.exe -Mode 2 -StagingRoot E:\Installers
+    Reinstall-vX.Y.Z.exe -Mode 2 -StagingRoot E:\Installers
     Stage installers onto a USB drive before wiping.
 
 .EXAMPLE
-    Reinstall.exe -Mode 1 -Select 'Git','Visual Studio Code','7-Zip'
+    Reinstall-vX.Y.Z.exe -Mode 1 -Select 'Git','Visual Studio Code','7-Zip'
 #>
 [CmdletBinding()]
 param(
@@ -78,6 +78,44 @@ $ValidMethods = @('winget', 'store', 'url', 'github', 'scrape', 'cmd', 'page')
 $DownloadMethods = @('url', 'github', 'scrape')
 # Several vendor sites reject PowerShell's default user agent outright.
 $BrowserUserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36'
+# Stamped into Reinstall-vX.Y.Z.exe by the build and handed over by the launcher.
+$ToolVersion = $env:PCREBUILD_VERSION
+if (-not $ToolVersion) { $ToolVersion = 'dev' }
+
+# Starting guesses, in seconds, for how long one app of each kind takes. Each is blended with the
+# real durations measured during the run, so the time-remaining figures sharpen as apps finish.
+$CategoryPriors = @{
+    'winget-install'  = 90
+    'winget-download' = 25
+    'store-install'   = 60
+    'download'        = 45
+    'cmd'             = 30
+    'link'            = 1
+}
+
+# Live state behind the two progress bars (whole run, current app). A hashtable so that functions can
+# update it in place.
+$Run = @{
+    Categories     = @()
+    Index          = 0
+    Done           = 0
+    RunTimer       = New-Object System.Diagnostics.Stopwatch
+    AppTimer       = New-Object System.Diagnostics.Stopwatch
+    AppName        = ''
+    Verb           = ''
+    Category       = ''
+    Phase          = ''
+    Expected       = 0.0
+    AppPercent     = 0
+    RunPercent     = 0
+    InstallerBytes = 0L
+    LastDraw       = -100000L
+    Durations      = @{}
+    SpeedBytes     = 0.0
+    SpeedSeconds   = 0.0
+    InstallMB      = 0.0
+    InstallSeconds = 0.0
+}
 
 function Write-Banner {
     param([string]$Text)
@@ -170,6 +208,253 @@ function Test-Link {
         return [pscustomobject]@{ State = 'dead'; Detail = $message }
     }
     return [pscustomobject]@{ State = 'blocked'; Detail = $message }
+}
+
+function Format-Eta {
+    param([double]$Seconds)
+    if ($Seconds -lt 5) { return 'a few seconds' }
+    if ($Seconds -lt 55) { return 'about {0} sec' -f ([int][Math]::Ceiling($Seconds / 5) * 5) }
+    $minutes = [int][Math]::Ceiling($Seconds / 60)
+    if ($minutes -lt 60) { return 'about {0} min' -f $minutes }
+    $hours = [int][Math]::Floor($minutes / 60)
+    $minutes = $minutes % 60
+    if ($minutes -eq 0) { return 'about {0} h' -f $hours }
+    return 'about {0} h {1} min' -f $hours, $minutes
+}
+
+function Get-RunCategory {
+    param($Row)
+    if ($Row.Method -eq 'winget') {
+        if ($doInstall) { return 'winget-install' }
+        return 'winget-download'
+    }
+    if ($Row.Method -eq 'store' -and $doInstall) { return 'store-install' }
+    if ($DownloadMethods -contains $Row.Method) { return 'download' }
+    if ($Row.Method -eq 'cmd' -and $doInstall) { return 'cmd' }
+    return 'link'
+}
+
+function Get-CategoryEstimate {
+    param([string]$Category)
+    $prior = [double]$CategoryPriors[$Category]
+    $samples = $Run.Durations[$Category]
+    if (-not $samples -or $samples.Count -eq 0) { return $prior }
+    # The prior counts as one extra sample, so one unusually quick app can't collapse the estimate.
+    $sum = $prior
+    foreach ($sample in $samples) { $sum += $sample }
+    return $sum / (1 + $samples.Count)
+}
+
+function Get-NetworkSpeed {
+    # Bytes per second, measured from downloads finished during this run.
+    if ($Run.SpeedSeconds -ge 2) { return [Math]::Max(100KB, $Run.SpeedBytes / $Run.SpeedSeconds) }
+    return 5MB
+}
+
+function Get-InstallEstimate {
+    # Seconds to install once downloaded, scaled by installer size and learned during the run.
+    # Starts at 0.4 s per MB, weighted as if 50 MB of installs had already been seen at that rate.
+    param([long]$Bytes)
+    if ($Bytes -le 0) { return 45.0 }
+    $rate = ($Run.InstallSeconds + 20) / ($Run.InstallMB + 50)
+    return [Math]::Max(10.0, ($Bytes / 1MB) * $rate)
+}
+
+function Get-RemoteSize {
+    param([string]$Url)
+    $response = $null
+    try {
+        $request = [System.Net.HttpWebRequest]::Create($Url)
+        $request.Method = 'HEAD'
+        $request.UserAgent = $BrowserUserAgent
+        $request.Timeout = 5000
+        $response = $request.GetResponse()
+        return [long]$response.ContentLength
+    }
+    catch {
+        return -1L
+    }
+    finally {
+        if ($response) { $response.Close() }
+    }
+}
+
+function Show-RunProgress {
+    # Two bars: the whole run, and the current app nested under it. Redrawn at most twice a second.
+    param([switch]$Force)
+    if ($Run.Index -le 0) { return }
+    $ProgressPreference = 'Continue'
+    $now = $Run.RunTimer.ElapsedMilliseconds
+    if (-not $Force -and $now - $Run.LastDraw -lt 500) { return }
+    $Run.LastDraw = $now
+
+    $appElapsed = $Run.AppTimer.Elapsed.TotalSeconds
+    $appRemaining = $Run.Expected - $appElapsed
+    $overdue = ($appRemaining -le 0)
+    if ($overdue) { $appRemaining = 0 }
+
+    $future = 0.0
+    for ($i = $Run.Index; $i -lt $Run.Categories.Count; $i++) { $future += Get-CategoryEstimate $Run.Categories[$i] }
+
+    $runElapsed = $Run.RunTimer.Elapsed.TotalSeconds
+    $runRemaining = $appRemaining + $future
+    # Estimates can grow (say, once an installer turns out to be large), but a bar that slides backwards
+    # looks broken, so both bars only ever move forward.
+    $runPercent = [int][Math]::Min(99, 100 * $runElapsed / [Math]::Max(1, $runElapsed + $runRemaining))
+    $runPercent = [Math]::Max($Run.RunPercent, $runPercent)
+    $Run.RunPercent = $runPercent
+    $runStatus = 'App {0} of {1}   |   {2} finished   |   {3} left for everything' -f $Run.Index, $Run.Categories.Count, $Run.Done, (Format-Eta $runRemaining)
+    Write-Progress -Id 1 -Activity ('PC Rebuild {0} - {1} app(s)' -f $ToolVersion, $Run.Categories.Count) -Status $runStatus -PercentComplete $runPercent
+
+    $appPercent = [int][Math]::Min(99, 100 * $appElapsed / [Math]::Max(1, $Run.Expected))
+    $appPercent = [Math]::Max($Run.AppPercent, $appPercent)
+    $Run.AppPercent = $appPercent
+    $appStatus = $Run.Phase
+    if ($overdue) { $appStatus += '   |   taking a little longer than expected' }
+    else { $appStatus += '   |   ' + (Format-Eta $appRemaining) + ' left' }
+    Write-Progress -Id 2 -ParentId 1 -Activity ('{0} {1}' -f $Run.Verb, $Run.AppName) -Status $appStatus -PercentComplete $appPercent
+}
+
+function Start-AppProgress {
+    param($Row)
+    $Run.AppName = $Row.Name
+    $Run.Category = $Run.Categories[$Run.Index - 1]
+    $verbs = @{
+        'winget-install'  = 'Installing'
+        'winget-download' = 'Downloading'
+        'store-install'   = 'Installing from the Microsoft Store:'
+        'download'        = 'Downloading'
+        'cmd'             = 'Running the command for'
+        'link'            = 'Adding a link for'
+    }
+    $Run.Verb = $verbs[$Run.Category]
+    $Run.Phase = 'Starting'
+    $Run.Expected = Get-CategoryEstimate $Run.Category
+    $Run.AppPercent = 0
+    $Run.InstallerBytes = 0L
+    $Run.AppTimer.Restart()
+    Show-RunProgress -Force
+}
+
+function Set-AppPhase {
+    # Describes what the current app is doing and, when known, how much longer it should take.
+    param([string]$Phase, [double]$RemainingSeconds = -1)
+    $Run.Phase = $Phase
+    if ($RemainingSeconds -ge 0) { $Run.Expected = $Run.AppTimer.Elapsed.TotalSeconds + $RemainingSeconds }
+    Show-RunProgress -Force
+}
+
+function Complete-AppProgress {
+    $elapsed = $Run.AppTimer.Elapsed.TotalSeconds
+    if (-not $Run.Durations.ContainsKey($Run.Category)) {
+        $Run.Durations[$Run.Category] = New-Object System.Collections.Generic.List[double]
+    }
+    $Run.Durations[$Run.Category].Add($elapsed)
+    $Run.Done++
+    Show-RunProgress -Force
+}
+
+function ConvertTo-CommandLine {
+    # Quotes arguments using the Windows command-line rules, where backslashes only matter before a quote.
+    param([string[]]$Arguments)
+    $parts = foreach ($arg in $Arguments) {
+        if ($arg.Length -gt 0 -and $arg -notmatch '[\s"]') { $arg; continue }
+        $builder = [System.Text.StringBuilder]::new('"')
+        $backslashes = 0
+        foreach ($ch in $arg.ToCharArray()) {
+            if ($ch -eq [char]'\') { $backslashes++; continue }
+            if ($ch -eq [char]'"') { [void]$builder.Append([char]'\', $backslashes * 2 + 1).Append([char]'"') }
+            else { [void]$builder.Append([char]'\', $backslashes).Append($ch) }
+            $backslashes = 0
+        }
+        [void]$builder.Append([char]'\', $backslashes * 2).Append([char]'"')
+        $builder.ToString()
+    }
+    return ($parts -join ' ')
+}
+
+function Invoke-LiveProcess {
+    # Runs a program while keeping the progress bars moving, instead of blocking silently until it exits.
+    # With -Winget, its output is read for phase changes (downloading, verified, installing).
+    param([string]$FilePath, [string[]]$Arguments, [string]$RawArguments, [switch]$Winget)
+
+    $startInfo = New-Object System.Diagnostics.ProcessStartInfo
+    $startInfo.FileName = $FilePath
+    if ($RawArguments) { $startInfo.Arguments = $RawArguments } else { $startInfo.Arguments = ConvertTo-CommandLine $Arguments }
+    $startInfo.UseShellExecute = $false
+    $startInfo.RedirectStandardOutput = $true
+    $startInfo.RedirectStandardError = $true
+    $startInfo.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+    $startInfo.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+
+    $process = [System.Diagnostics.Process]::Start($startInfo)
+    $errorTask = $process.StandardError.ReadToEndAsync()
+    $lines = New-Object System.Collections.Generic.List[string]
+    $downloadStarted = -1.0
+    $installStarted = -1.0
+    # By command rather than app category: mode 3 runs "winget download" for an app whose install failed.
+    $isInstall = ($Arguments.Count -gt 0 -and $Arguments[0] -eq 'install')
+
+    $pending = $process.StandardOutput.ReadLineAsync()
+    while ($true) {
+        if ($pending.Wait(250)) {
+            $line = $pending.Result
+            if ($null -eq $line) { break }
+            $lines.Add($line)
+            if ($Winget) {
+                if ($line -match '^\s*Downloading (https?://\S+)') {
+                    # winget prints no byte progress when its output is captured, so size the file
+                    # ourselves and estimate from the connection speed measured so far.
+                    $size = Get-RemoteSize $matches[1]
+                    $Run.InstallerBytes = $size
+                    $downloadStarted = $Run.AppTimer.Elapsed.TotalSeconds
+                    $afterDownload = 2.0
+                    if ($isInstall) { $afterDownload = Get-InstallEstimate $size }
+                    if ($size -gt 0) {
+                        Set-AppPhase ('Downloading the installer ({0})' -f (Format-Size $size)) ($size / (Get-NetworkSpeed) + $afterDownload)
+                    }
+                    else {
+                        Set-AppPhase 'Downloading the installer' (20 + $afterDownload)
+                    }
+                }
+                elseif ($line -match 'Successfully verified installer hash') {
+                    $now = $Run.AppTimer.Elapsed.TotalSeconds
+                    # Under 2 s means it came from cache, which says nothing about the connection.
+                    if ($downloadStarted -ge 0 -and $Run.InstallerBytes -gt 0 -and ($now - $downloadStarted) -ge 2) {
+                        $Run.SpeedBytes += $Run.InstallerBytes
+                        $Run.SpeedSeconds += ($now - $downloadStarted)
+                    }
+                    if ($isInstall) {
+                        $installStarted = $now
+                        Set-AppPhase 'Installing' (Get-InstallEstimate $Run.InstallerBytes)
+                    }
+                    else {
+                        Set-AppPhase 'Saving the installer' 2
+                    }
+                }
+                elseif ($line -match 'Starting package install' -and $installStarted -lt 0) {
+                    $installStarted = $Run.AppTimer.Elapsed.TotalSeconds
+                    Set-AppPhase 'Installing'
+                }
+            }
+            $pending = $process.StandardOutput.ReadLineAsync()
+        }
+        Show-RunProgress
+    }
+    $process.WaitForExit()
+
+    if ($Winget -and $process.ExitCode -eq 0 -and $installStarted -ge 0 -and $Run.InstallerBytes -gt 0) {
+        $Run.InstallMB += $Run.InstallerBytes / 1MB
+        $Run.InstallSeconds += $Run.AppTimer.Elapsed.TotalSeconds - $installStarted
+    }
+
+    $output = ($lines -join "`n") + "`n" + $errorTask.Result
+    return [pscustomobject]@{ ExitCode = $process.ExitCode; Output = $output }
+}
+
+function Invoke-WingetLive {
+    param([string[]]$Arguments)
+    return Invoke-LiveProcess -FilePath $WingetPath -Arguments $Arguments -Winget
 }
 
 function Get-ActionLabel {
@@ -287,8 +572,8 @@ function Get-DownloadFileName {
 }
 
 function Save-Download {
-    # Streams to disk with a throttled progress bar. Invoke-WebRequest -OutFile is unusably slow in
-    # Windows PowerShell 5.1 for installers of several hundred MB.
+    # Streams to disk, feeding real bytes into the progress bars. Invoke-WebRequest -OutFile is
+    # unusably slow in Windows PowerShell 5.1 for installers of several hundred MB.
     param([string]$Url, [string]$Folder, [string]$Label)
     New-Item -ItemType Directory -Force -Path $Folder | Out-Null
 
@@ -312,6 +597,12 @@ function Save-Download {
         $inStream = $response.GetResponseStream()
         $outStream = [IO.File]::Create($partial)
         $done = 0L
+        # Unpacking a zip afterwards takes a little extra time of its own.
+        $afterDownload = 0.0
+        if ([IO.Path]::GetExtension($target) -eq '.zip' -and $total -gt 0) { $afterDownload = 2 + ($total / 1MB) * 0.05 }
+        if ($total -gt 0) {
+            Set-AppPhase ('Downloading {0}' -f (Format-Size $total)) ($total / (Get-NetworkSpeed) + $afterDownload)
+        }
         try {
             $buffer = New-Object byte[] 262144
             $timer = [Diagnostics.Stopwatch]::StartNew()
@@ -319,23 +610,30 @@ function Save-Download {
             while (($read = $inStream.Read($buffer, 0, $buffer.Length)) -gt 0) {
                 $outStream.Write($buffer, 0, $read)
                 $done += $read
-                if ($timer.ElapsedMilliseconds - $lastReport -ge 1000) {
+                if ($timer.ElapsedMilliseconds - $lastReport -ge 500) {
                     $lastReport = $timer.ElapsedMilliseconds
-                    $speed = $done / [Math]::Max(1, $timer.Elapsed.TotalSeconds)
+                    $seconds = $timer.Elapsed.TotalSeconds
+                    $speed = $done / [Math]::Max(0.5, $seconds)
                     if ($total -gt 0) {
-                        $status = '{0} of {1}  ({2}/s)' -f (Format-Size $done), (Format-Size $total), (Format-Size $speed)
-                        Write-Progress -Activity "Downloading $Label" -Status $status -PercentComplete ([int](100 * $done / $total))
+                        # Real bytes: use this download's own speed once it has run long enough to be steady.
+                        $rate = Get-NetworkSpeed
+                        if ($seconds -ge 3) { $rate = $speed }
+                        $phase = 'Downloading: {0} of {1} at {2}/s' -f (Format-Size $done), (Format-Size $total), (Format-Size $speed)
+                        Set-AppPhase $phase (($total - $done) / [Math]::Max(1, $rate) + $afterDownload)
                     }
                     else {
-                        Write-Progress -Activity "Downloading $Label" -Status ('{0}  ({1}/s)' -f (Format-Size $done), (Format-Size $speed))
+                        Set-AppPhase ('Downloading: {0} so far at {1}/s (size unknown)' -f (Format-Size $done), (Format-Size $speed))
                     }
                 }
+            }
+            if ($timer.Elapsed.TotalSeconds -ge 2) {
+                $Run.SpeedBytes += $done
+                $Run.SpeedSeconds += $timer.Elapsed.TotalSeconds
             }
         }
         finally {
             $outStream.Dispose()
             $inStream.Dispose()
-            Write-Progress -Activity "Downloading $Label" -Completed
         }
 
         if ($total -gt 0 -and $done -ne $total) {
@@ -367,14 +665,24 @@ function Save-WingetInstaller {
     $dest = Join-Path $StagingRoot (Get-SafeName $Row.Name)
     New-Item -ItemType Directory -Force -Path $dest | Out-Null
     Write-Host '  downloading installer...' -ForegroundColor Gray
-    $r = Invoke-Winget @('download', '--id', $Row.Id, '-e', '-d', $dest,
-        '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity')
-    if ($r.ExitCode -eq 0) {
-        Write-Host "  downloaded -> $dest" -ForegroundColor Green
-        return $dest
+    $script:LastWingetError = ''
+    # One retry: winget downloads occasionally fail on a network or Delivery Optimization hiccup
+    # and succeed straight away when run again.
+    foreach ($attempt in 1, 2) {
+        $r = Invoke-WingetLive @('download', '--id', $Row.Id, '-e', '-d', $dest,
+            '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity')
+        if ($r.ExitCode -eq 0) {
+            Write-Host "  downloaded -> $dest" -ForegroundColor Green
+            return $dest
+        }
+        $script:LastWingetError = Get-WingetFailureDetail $r
+        if ($attempt -eq 1) {
+            Write-Host "  download failed ($($script:LastWingetError)) - trying once more" -ForegroundColor Yellow
+            Set-AppPhase 'Retrying the download'
+        }
     }
     # Some packages forbid downloading the installer outside an install.
-    Write-Host ('  could not download - {0}' -f (Get-WingetFailureDetail $r)) -ForegroundColor Yellow
+    Write-Host ('  could not download - {0}' -f $script:LastWingetError) -ForegroundColor Yellow
     if (-not (Get-ChildItem -LiteralPath $dest -Force | Select-Object -First 1)) {
         Remove-Item -LiteralPath $dest -Force -ErrorAction SilentlyContinue
     }
@@ -509,7 +817,7 @@ function Show-AppPicker {
     $graphics.Dispose()
     function Get-Px([double]$Value) { return [int][Math]::Round($Value * $scale) }
 
-    $form.Text = 'PC Rebuild - choose programs'
+    $form.Text = 'PC Rebuild ' + $ToolVersion + ' - choose programs'
     $form.Font = New-Object System.Drawing.Font('Segoe UI', 9)
     $form.AutoScaleMode = [System.Windows.Forms.AutoScaleMode]::None
     $form.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen
@@ -782,7 +1090,7 @@ function New-Result {
 # Resolve the catalog before elevating: an elevated relaunch does not inherit this process's
 # environment, so PCREBUILD_EXEDIR would be lost and must be passed on as an explicit path.
 if (-not $CatalogPath) {
-    # A catalog.csv placed beside Reinstall.exe overrides the bundled copy, so the app list can be
+    # A catalog.csv placed beside Reinstall-vX.Y.Z.exe overrides the bundled copy, so the app list can be
     # edited without rebuilding the exe.
     if ($env:PCREBUILD_EXEDIR) {
         $beside = Join-Path $env:PCREBUILD_EXEDIR 'catalog.csv'
@@ -824,7 +1132,8 @@ if (-not $NoElevate -and -not (Test-IsAdmin)) {
 # Windows PowerShell 5.1 defaults to TLS versions some download hosts now reject.
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-Write-Banner 'PC Rebuild - Reinstall Tool'
+Write-Banner "PC Rebuild - Reinstall Tool $ToolVersion"
+try { $Host.UI.RawUI.WindowTitle = "PC Rebuild $ToolVersion" } catch { }
 
 if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
     Write-Host ''
@@ -834,6 +1143,8 @@ if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
     Wait-BeforeExit
     exit 1
 }
+# Full path, because the live runner starts winget as a process rather than as a PowerShell command.
+$WingetPath = (Get-Command winget).Source
 
 # ---------------------------------------------------------------------------------------------
 # Catalog
@@ -1076,16 +1387,21 @@ Write-Banner ("Processing {0} app(s)" -f $selection.Count)
 # ---------------------------------------------------------------------------------------------
 $results = @()
 $index = 0
+$Run.Categories = @($selection | ForEach-Object { Get-RunCategory $_ })
+$Run.RunTimer.Start()
 
 foreach ($row in $selection) {
     $index++
+    $Run.Index = $index
+    Start-AppProgress $row
     Write-Host ''
     Write-Host ("[{0}/{1}] {2}" -f $index, $selection.Count, $row.Name) -ForegroundColor White
 
     try {
         if ($row.Method -eq 'winget') {
             if ($doInstall) {
-                $present = Invoke-Winget @('list', '--id', $row.Id, '-e', '--accept-source-agreements', '--disable-interactivity')
+                Set-AppPhase 'Checking whether it is already installed'
+                $present = Invoke-WingetLive @('list', '--id', $row.Id, '-e', '--accept-source-agreements', '--disable-interactivity')
                 # Exit code only: long IDs are truncated in winget's table output.
                 if ($present.ExitCode -eq 0) {
                     Write-Host '  already installed - skipped' -ForegroundColor DarkGray
@@ -1093,7 +1409,8 @@ foreach ($row in $selection) {
                 }
                 else {
                     Write-Host '  installing...' -ForegroundColor Gray
-                    $r = Invoke-Winget @('install', '--id', $row.Id, '-e', '--silent',
+                    Set-AppPhase 'Finding the package'
+                    $r = Invoke-WingetLive @('install', '--id', $row.Id, '-e', '--silent',
                         '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity')
                     if ($r.ExitCode -eq 0) {
                         Write-Host '  installed' -ForegroundColor Green
@@ -1112,6 +1429,7 @@ foreach ($row in $selection) {
                             $results += New-Result $row 'Downloaded' "Install failed ($detail); installer saved to $saved"
                         }
                         else {
+                            if ($doStage) { $detail = "$detail; download also failed: $script:LastWingetError" }
                             Add-ManualLink $row "The automatic install failed ($detail)."
                             Write-Host '  added to the links page' -ForegroundColor Yellow
                             $results += New-Result $row 'Failed' $detail
@@ -1125,16 +1443,17 @@ foreach ($row in $selection) {
                     $results += New-Result $row 'Downloaded' $saved
                 }
                 else {
-                    Add-ManualLink $row 'winget couldn''t download this installer.'
+                    Add-ManualLink $row "winget couldn't download this installer ($script:LastWingetError)."
                     Write-Host '  added to the links page' -ForegroundColor Yellow
-                    $results += New-Result $row 'Link' 'winget download refused'
+                    $results += New-Result $row 'Link' "winget download failed: $script:LastWingetError"
                 }
             }
         }
         elseif ($row.Method -eq 'store') {
             if ($doInstall) {
                 Write-Host '  installing from the Microsoft Store...' -ForegroundColor Gray
-                $r = Invoke-Winget @('install', '--id', $row.Id, '-s', 'msstore',
+                Set-AppPhase 'Installing from the Microsoft Store'
+                $r = Invoke-WingetLive @('install', '--id', $row.Id, '-s', 'msstore',
                     '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity')
                 if ($r.ExitCode -eq 0) {
                     Write-Host '  installed' -ForegroundColor Green
@@ -1160,6 +1479,7 @@ foreach ($row in $selection) {
         elseif ($DownloadMethods -contains $row.Method) {
             # Downloaded in every mode: these apps have no silent install, so the file is the goal.
             Write-Host '  finding the latest download...' -ForegroundColor Gray
+            Set-AppPhase 'Finding the latest download'
             $url = Resolve-DownloadUrl $row
             $folder = Join-Path $StagingRoot (Get-SafeName $row.Name)
             $download = Save-Download -Url $url -Folder $folder -Label $row.Name
@@ -1169,6 +1489,7 @@ foreach ($row in $selection) {
             }
             if ([IO.Path]::GetExtension($savedTo) -eq '.zip') {
                 Write-Host '  extracting...' -ForegroundColor Gray
+                Set-AppPhase 'Unpacking' (2 + ((Get-Item -LiteralPath $savedTo).Length / 1MB) * 0.05)
                 $savedTo = Expand-DownloadedZip $savedTo
             }
             Write-Host "  downloaded -> $savedTo" -ForegroundColor Green
@@ -1180,16 +1501,17 @@ foreach ($row in $selection) {
                 $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' +
                 [Environment]::GetEnvironmentVariable('Path', 'User')
                 Write-Host "  running: $($row.Url)" -ForegroundColor Gray
-                $cmdOutput = & cmd.exe /c $row.Url 2>&1 | Out-String
-                if ($LASTEXITCODE -eq 0) {
+                Set-AppPhase "Running: $($row.Url)"
+                $c = Invoke-LiveProcess -FilePath (Join-Path $env:WINDIR 'System32\cmd.exe') -RawArguments ('/c ' + $row.Url)
+                if ($c.ExitCode -eq 0) {
                     Write-Host '  done' -ForegroundColor Green
                     $results += New-Result $row 'Installed' $row.Url
                 }
                 else {
-                    $last = ($cmdOutput -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -Last 1)
-                    Write-Host "  FAILED (exit $LASTEXITCODE) - $last" -ForegroundColor Red
-                    Add-ManualLink $row "The command failed (exit $LASTEXITCODE)."
-                    $results += New-Result $row 'Failed' ("exit {0}: {1}" -f $LASTEXITCODE, $last)
+                    $last = ($c.Output -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -Last 1)
+                    Write-Host "  FAILED (exit $($c.ExitCode)) - $last" -ForegroundColor Red
+                    Add-ManualLink $row "The command failed (exit $($c.ExitCode))."
+                    $results += New-Result $row 'Failed' ("exit {0}: {1}" -f $c.ExitCode, $last)
                 }
             }
             else {
@@ -1214,7 +1536,10 @@ foreach ($row in $selection) {
         }
         $results += New-Result $row 'Failed' $message
     }
+    Complete-AppProgress
 }
+Write-Progress -Id 2 -Activity 'Done' -Completed
+Write-Progress -Id 1 -Activity 'Done' -Completed
 
 # ---------------------------------------------------------------------------------------------
 # Report

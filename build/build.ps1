@@ -1,13 +1,15 @@
 <#
 .SYNOPSIS
-    Builds dist\Reinstall.exe using the csc.exe bundled with Windows. No SDK or extra tooling.
+    Builds dist\Reinstall-vX.Y.Z.exe using the csc.exe bundled with Windows. No SDK or extra tooling.
 
 .PARAMETER Version
-    Release version, e.g. 1.2.0 or v1.2.0. Stamped into the exe's file properties.
+    Release version, e.g. 1.2.0 or v1.2.0. Goes into the file name, the exe's file properties, and the
+    tool's window title. Anything that isn't a version number (such as a branch name) is used as-is in
+    the file name.
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = '0.0.0',
+    [string]$Version = 'dev',
     [string]$OutDir
 )
 
@@ -43,6 +45,15 @@ $parts = @($numeric.Split('.') | Where-Object { $_ -ne '' })
 while ($parts.Count -lt 4) { $parts += '0' }
 $assemblyVersion = ($parts[0..3] -join '.')
 
+# The version in the file name makes it obvious which copy is which in a Downloads folder.
+if ($Version -match '^v?\d') {
+    $displayVersion = 'v' + ($Version -replace '^v', '')
+}
+else {
+    $displayVersion = $Version -replace '[^\w.-]', '-'
+}
+$exeName = "Reinstall-$displayVersion.exe"
+
 $generated = Join-Path ([IO.Path]::GetTempPath()) ('pc-rebuild-build-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $generated | Out-Null
 $assemblyInfo = Join-Path $generated 'AssemblyInfo.g.cs'
@@ -53,12 +64,14 @@ using System.Reflection;
 [assembly: AssemblyDescription("Pick programs, install with winget, stage the rest.")]
 [assembly: AssemblyVersion("$assemblyVersion")]
 [assembly: AssemblyFileVersion("$assemblyVersion")]
-[assembly: AssemblyInformationalVersion("$Version")]
+[assembly: AssemblyInformationalVersion("$displayVersion")]
 "@ | Out-File -LiteralPath $assemblyInfo -Encoding UTF8
 
 # --- Compile -------------------------------------------------------------------------------------
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
-$exe = Join-Path $OutDir 'Reinstall.exe'
+# Clear earlier builds so dist\ only ever holds one exe to upload.
+Get-ChildItem -LiteralPath $OutDir -File -Filter 'Reinstall*.exe*' | Remove-Item -Force
+$exe = Join-Path $OutDir $exeName
 
 $cscArgs = @(
     '/nologo',
@@ -84,7 +97,7 @@ finally {
 # Published with each release so a downloaded copy can be checked against the build, since the
 # exe is not code-signed.
 $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
-"$hash  Reinstall.exe" | Out-File -LiteralPath (Join-Path $OutDir 'Reinstall.exe.sha256') -Encoding ASCII
+"$hash  $exeName" | Out-File -LiteralPath "$exe.sha256" -Encoding ASCII
 
 Write-Host ''
 Write-Host "Built $exe ($assemblyVersion)" -ForegroundColor Green

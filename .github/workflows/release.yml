@@ -17,7 +17,8 @@ jobs:
       - uses: actions/checkout@v7
 
       # Windows PowerShell 5.1 on purpose: it is what the tool runs under on a fresh machine.
-      - name: Build Reinstall.exe
+      # The version (tag name, or branch name for non-release builds) becomes part of the exe name.
+      - name: Build Reinstall exe
         shell: powershell
         run: .\build\build.ps1 -Version '${{ github.ref_name }}'
 
@@ -26,8 +27,8 @@ jobs:
         with:
           name: Reinstall
           path: |
-            dist/Reinstall.exe
-            dist/Reinstall.exe.sha256
+            dist/Reinstall-*.exe
+            dist/Reinstall-*.exe.sha256
 
       - name: Publish release
         if: startsWith(github.ref, 'refs/tags/v')
@@ -36,18 +37,23 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          $hash = (Get-Content dist/Reinstall.exe.sha256 -Raw).Split(' ')[0]
+          # pwsh does not expand wildcards for native commands, so resolve the versioned file names first.
+          $exe = Get-ChildItem dist -Filter 'Reinstall-*.exe' | Select-Object -First 1
+          $hashFile = "$($exe.FullName).sha256"
+          $hash = (Get-Content $hashFile -Raw).Split(' ')[0]
+          $name = $exe.Name
           $notes = @"
           ## Fresh machine
-          1. Download **Reinstall.exe** below.
+          1. Download **$name** below.
           2. Double-click it. Windows SmartScreen will say *Windows protected your PC* because the exe is not code-signed: click **More info**, then **Run anyway**.
           3. Accept the UAC prompt and pick a mode. Click each app you want to tick it, then press **Continue**.
-          4. Installers for apps marked *Download* are saved to `Downloads\PC-Rebuild-Installers`. Apps that need a sign-in open on a page of links in your browser.
+          4. The window shows a progress bar and time remaining for the whole list and for the app being installed.
+          5. Installers for apps marked *Download* are saved to ``Downloads\PC-Rebuild-Installers``. Apps that need a sign-in open on a page of links in your browser.
 
           Needs only what Windows 11 ships with (PowerShell 5.1, winget, Windows Forms).
 
           **SHA256** ``$hash``
 
-          Verify a download with: ``Get-FileHash .\Reinstall.exe``
+          Verify a download with: ``Get-FileHash .\$name``
           "@
-          gh release create $env:TAG dist/Reinstall.exe dist/Reinstall.exe.sha256 --title $env:TAG --notes $notes
+          gh release create $env:TAG $exe.FullName $hashFile --title $env:TAG --notes $notes
