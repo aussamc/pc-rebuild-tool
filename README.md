@@ -76,6 +76,12 @@ How the estimates work:
 The default staging folder is `%USERPROFILE%\Downloads\PC-Rebuild-Installers` — deliberately **not**
 OneDrive, so gigabytes of installers never get synced.
 
+> **Network first.** This PC connects through a USB Ethernet adapter (ASIX AX88179 family), not the
+> motherboard's Intel port. A fresh Windows install may not have that adapter's driver, which means
+> no internet and no way to run this tool. Before wiping, put the ASIX driver on the USB drive (tick
+> *ASIX USB Gigabit Ethernet driver* and open its link), or plug the network cable into the
+> motherboard's own port for the rebuild.
+
 ## Options
 
 | Parameter | Purpose |

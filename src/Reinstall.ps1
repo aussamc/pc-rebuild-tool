@@ -1523,6 +1523,11 @@ foreach ($row in $selection) {
                     Write-Host '  done' -ForegroundColor Green
                     $results += New-Result $row 'Installed' $row.Url
                 }
+                elseif ($c.ExitCode -eq 3010) {
+                    # 3010 is the standard "succeeded, restart required" code (dism, msiexec).
+                    Write-Host '  done - restart Windows to finish' -ForegroundColor Green
+                    $results += New-Result $row 'Installed' "$($row.Url) (restart required)"
+                }
                 else {
                     $last = ($c.Output -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -Last 1)
                     Write-Host "  FAILED (exit $($c.ExitCode)) - $last" -ForegroundColor Red
