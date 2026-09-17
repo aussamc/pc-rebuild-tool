@@ -279,6 +279,21 @@ function Get-RemoteSize {
     }
 }
 
+function Get-BarText {
+    # PowerShell 5.1 always draws its own bar with 'o', so the bars are built here instead. The block
+    # characters come from their code points because a BOM-less .ps1 is read as ANSI in 5.1.
+    param([int]$Percent)
+    $width = 50
+    try {
+        $width = [Math]::Max(20, [Math]::Min(60, $Host.UI.RawUI.WindowSize.Width - 20))
+    }
+    catch {
+        # No console to measure (redirected output); the default width is fine.
+    }
+    $filled = [int][Math]::Round($width * $Percent / 100)
+    return ([string]::new([char]0x2588, $filled) + [string]::new([char]0x2591, $width - $filled) + (' {0,3}%' -f $Percent))
+}
+
 function Show-RunProgress {
     # Two bars: the whole run, and the current app nested under it. Redrawn at most twice a second.
     param([switch]$Force)
@@ -304,7 +319,8 @@ function Show-RunProgress {
     $runPercent = [Math]::Max($Run.RunPercent, $runPercent)
     $Run.RunPercent = $runPercent
     $runStatus = 'App {0} of {1}   |   {2} finished   |   {3} left for everything' -f $Run.Index, $Run.Categories.Count, $Run.Done, (Format-Eta $runRemaining)
-    Write-Progress -Id 1 -Activity ('PC Rebuild {0} - {1} app(s)' -f $ToolVersion, $Run.Categories.Count) -Status $runStatus -PercentComplete $runPercent
+    # No -PercentComplete, which would add PowerShell's own 'o' bar; the block bar goes in CurrentOperation.
+    Write-Progress -Id 1 -Activity ('PC Rebuild {0} - {1} app(s)' -f $ToolVersion, $Run.Categories.Count) -Status $runStatus -CurrentOperation (Get-BarText $runPercent)
 
     $appPercent = [int][Math]::Min(99, 100 * $appElapsed / [Math]::Max(1, $Run.Expected))
     $appPercent = [Math]::Max($Run.AppPercent, $appPercent)
@@ -312,7 +328,7 @@ function Show-RunProgress {
     $appStatus = $Run.Phase
     if ($overdue) { $appStatus += '   |   taking a little longer than expected' }
     else { $appStatus += '   |   ' + (Format-Eta $appRemaining) + ' left' }
-    Write-Progress -Id 2 -ParentId 1 -Activity ('{0} {1}' -f $Run.Verb, $Run.AppName) -Status $appStatus -PercentComplete $appPercent
+    Write-Progress -Id 2 -ParentId 1 -Activity ('{0} {1}' -f $Run.Verb, $Run.AppName) -Status $appStatus -CurrentOperation (Get-BarText $appPercent)
 }
 
 function Start-AppProgress {

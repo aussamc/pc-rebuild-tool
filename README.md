@@ -45,12 +45,12 @@ While the list is processed, the top of the window shows two progress bars, each
 time remaining:
 
 ```
-PC Rebuild v0.4.0 - 23 app(s)
+PC Rebuild v0.4.1 - 23 app(s)
    App 7 of 23   |   6 finished   |   about 14 min left for everything
-   [ooooooooooo                                        ]
+   ███████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  22%
   Installing Visual Studio Code
      Downloading the installer (110.2 MB)   |   about 25 sec left
-     [oooooooooooooooooooo                             ]
+     ████████████████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  40%
 ```
 
 How the estimates work:
@@ -61,7 +61,7 @@ How the estimates work:
   then estimates the install from the installer's size.
 - **The whole list:** the current app's time left, plus an average for each kind of app still queued.
 - Every estimate starts from a sensible default and is recalibrated as apps finish, so the figures
-  get more accurate as the run goes on. Bars never move backwards. An app that runs over its
+  get more accurate as the run goes on. Bars are drawn with █ and never move backwards. An app that runs over its
   estimate says so rather than showing a negative time.
 
 > The repo is private, so a `irm … | iex` one-liner can't fetch it anonymously. Downloading the
