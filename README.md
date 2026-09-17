@@ -21,7 +21,10 @@ Runs on a stock Windows 11 install. Nothing needs to be installed first.
    | 2 | Stage installers only | installers downloaded to a folder, nothing installed |
    | 3 | Both | installs what it can, stages or lists the rest |
 
-6. Select apps in the picker (Ctrl/Shift+click, type to filter) and press **OK**.
+6. In the picker, click each app you want to tick it (click again to untick). Use **Search**, the
+   **Show** filter (everything / apps from the old PC / suggested extras / ticked so far) and
+   **Tick all shown** to move quickly, then press **Continue**. Ticks are kept while you search
+   and filter; the footer counts every ticked app, including ones currently filtered out of view.
 
 Afterwards you get a summary, a CSV log, and `ManualDownloads.txt` for anything licence-walled.
 
@@ -44,7 +47,7 @@ OneDrive, so gigabytes of installers never get synced.
 | `-Mode 1\|2\|3` | Skip the mode prompt |
 | `-StagingRoot <path>` | Where installers, logs and `ManualDownloads.txt` go |
 | `-Select 'A','B'` | Process these catalog names without opening the picker |
-| `-IncludeRuntimes` | Show VC++/.NET/DirectX rows (hidden by default — they arrive as dependencies) |
+| `-IncludeRuntimes` | Start with VC++/.NET/DirectX rows shown (hidden by default — they arrive as dependencies; also a checkbox in the picker) |
 | `-ValidateCatalog` | Check every winget ID and link; installs nothing |
 | `-CatalogPath <file>` | Use a specific catalog |
 | `-NoElevate` | Don't relaunch as Administrator (script use only; the exe always elevates) |

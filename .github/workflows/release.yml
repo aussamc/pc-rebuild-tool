@@ -41,9 +41,9 @@ jobs:
           ## Fresh machine
           1. Download **Reinstall.exe** below.
           2. Double-click it. Windows SmartScreen will say *Windows protected your PC* because the exe is not code-signed: click **More info**, then **Run anyway**.
-          3. Accept the UAC prompt, pick a mode, select apps, press OK.
+          3. Accept the UAC prompt and pick a mode. Click each app you want to tick it, then press **Continue**.
 
-          Needs only what Windows 11 ships with (PowerShell 5.1, winget, Out-GridView).
+          Needs only what Windows 11 ships with (PowerShell 5.1, winget, Windows Forms).
 
           **SHA256** ``$hash``
 

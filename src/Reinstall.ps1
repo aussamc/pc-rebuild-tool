@@ -4,7 +4,7 @@
     where possible, and download installers (or record manual links) where not.
 
 .DESCRIPTION
-    Runs on stock Windows 11 only: Windows PowerShell 5.1, winget (App Installer) and Out-GridView.
+    Runs on stock Windows 11 only: Windows PowerShell 5.1, winget (App Installer) and Windows Forms.
     Nothing else needs to be installed first.
 
     Catalog methods:
@@ -25,7 +25,8 @@
     Explicit catalog. Otherwise a catalog.csv beside Reinstall.exe wins, then the bundled copy.
 
 .PARAMETER IncludeRuntimes
-    Show VC++ / .NET / DirectX runtime rows in the picker (hidden by default; they arrive as dependencies).
+    Start the picker with VC++ / .NET / DirectX runtime rows shown (hidden by default; they arrive as
+    dependencies). They can also be toggled in the picker itself.
 
 .PARAMETER ValidateCatalog
     Check every winget ID and every page/url link without installing anything.
@@ -156,6 +157,301 @@ function Test-Link {
         return [pscustomobject]@{ State = 'dead'; Detail = $message }
     }
     return [pscustomobject]@{ State = 'blocked'; Detail = $message }
+}
+
+function Show-AppPicker {
+    # Checkbox list built on Windows Forms, which ships with Windows. Replaces Out-GridView, whose
+    # multi-select only works with Ctrl/Shift+click and gives no on-screen hint that it exists.
+    param(
+        [object[]]$Apps,
+        [bool]$ShowRuntimes
+    )
+
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+
+    try {
+        # Without this, Windows bitmap-stretches the window on scaled displays and it looks blurry.
+        if (-not ('PcRebuild.NativeDpi' -as [type])) {
+            Add-Type -Namespace PcRebuild -Name NativeDpi -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetProcessDPIAware();'
+        }
+        [void][PcRebuild.NativeDpi]::SetProcessDPIAware()
+    }
+    catch {
+        # Cosmetic only: the picker still works, just less crisply.
+    }
+    [System.Windows.Forms.Application]::EnableVisualStyles()
+
+    $viewAll = 'Everything'
+    $viewInstalled = 'Apps from my old PC'
+    $viewSuggested = 'Suggested extras'
+    $viewTicked = 'Ticked so far'
+
+    $checked = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+
+    $form = New-Object System.Windows.Forms.Form
+    $graphics = $form.CreateGraphics()
+    $scale = $graphics.DpiX / 96.0
+    $graphics.Dispose()
+    function Get-Px([double]$Value) { return [int][Math]::Round($Value * $scale) }
+
+    $form.Text = 'PC Rebuild - choose programs'
+    $form.Font = New-Object System.Drawing.Font('Segoe UI', 9)
+    $form.AutoScaleMode = [System.Windows.Forms.AutoScaleMode]::None
+    $form.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen
+    $form.Size = [System.Drawing.Size]::new((Get-Px 1150), (Get-Px 740))
+    $form.MinimumSize = [System.Drawing.Size]::new((Get-Px 1000), (Get-Px 450))
+    $form.ShowIcon = $false
+
+    # --- Toolbar ---------------------------------------------------------------------------------
+    $top = New-Object System.Windows.Forms.TableLayoutPanel
+    $top.Dock = 'Top'
+    $top.AutoSize = $true
+    $top.Padding = [System.Windows.Forms.Padding]::new((Get-Px 8), (Get-Px 8), (Get-Px 8), 0)
+    $top.RowCount = 1
+    $top.ColumnCount = 8
+    for ($c = 0; $c -lt 7; $c++) { [void]$top.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::AutoSize))) }
+    [void]$top.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 100)))
+
+    $searchLabel = New-Object System.Windows.Forms.Label
+    $searchLabel.Text = 'Search'
+    $searchLabel.AutoSize = $true
+
+    $searchBox = New-Object System.Windows.Forms.TextBox
+    $searchBox.Width = Get-Px 240
+
+    $viewLabel = New-Object System.Windows.Forms.Label
+    $viewLabel.Text = 'Show'
+    $viewLabel.AutoSize = $true
+    $viewLabel.Margin = [System.Windows.Forms.Padding]::new((Get-Px 14), 3, 3, 3)
+
+    $viewCombo = New-Object System.Windows.Forms.ComboBox
+    $viewCombo.DropDownStyle = [System.Windows.Forms.ComboBoxStyle]::DropDownList
+    $viewCombo.Width = Get-Px 170
+    [void]$viewCombo.Items.AddRange(@($viewAll, $viewInstalled, $viewSuggested, $viewTicked))
+    $viewCombo.SelectedIndex = 0
+
+    $runtimesBox = New-Object System.Windows.Forms.CheckBox
+    $runtimesBox.Text = 'Include runtimes'
+    $runtimesBox.AutoSize = $true
+    $runtimesBox.Margin = [System.Windows.Forms.Padding]::new((Get-Px 14), 3, 3, 3)
+    $runtimesBox.Checked = $ShowRuntimes
+
+    $tickAllButton = New-Object System.Windows.Forms.Button
+    $tickAllButton.Text = 'Tick all shown'
+    $tickAllButton.AutoSize = $true
+    $tickAllButton.Margin = [System.Windows.Forms.Padding]::new((Get-Px 14), 3, 3, 3)
+
+    $untickAllButton = New-Object System.Windows.Forms.Button
+    $untickAllButton.Text = 'Untick all shown'
+    $untickAllButton.AutoSize = $true
+
+    $column = 0
+    foreach ($control in @($searchLabel, $searchBox, $viewLabel, $viewCombo, $runtimesBox, $tickAllButton, $untickAllButton)) {
+        # Anchoring to Left only centres each control vertically within the toolbar row.
+        $control.Anchor = [System.Windows.Forms.AnchorStyles]::Left
+        $top.Controls.Add($control, $column, 0)
+        $column++
+    }
+
+    $hint = New-Object System.Windows.Forms.Label
+    $hint.Dock = 'Top'
+    $hint.Height = Get-Px 30
+    $hint.Padding = [System.Windows.Forms.Padding]::new((Get-Px 10), 0, 0, 0)
+    $hint.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
+    $hint.ForeColor = [System.Drawing.Color]::DimGray
+    $hint.Text = 'Click a row to tick or untick it (or press Space). Tick as many as you like, then press Continue. Click a column heading to sort.'
+
+    # --- List ------------------------------------------------------------------------------------
+    $grid = New-Object System.Windows.Forms.DataGridView
+    $grid.Dock = 'Fill'
+    # Read-only for the user: every tick goes through the click handler, which keeps the grid and
+    # the selection set in step and avoids the checkbox cell's commit-on-leave behaviour.
+    $grid.ReadOnly = $true
+    $grid.AllowUserToAddRows = $false
+    $grid.AllowUserToDeleteRows = $false
+    $grid.AllowUserToResizeRows = $false
+    $grid.RowHeadersVisible = $false
+    $grid.SelectionMode = [System.Windows.Forms.DataGridViewSelectionMode]::FullRowSelect
+    $grid.MultiSelect = $false
+    $grid.AutoSizeColumnsMode = [System.Windows.Forms.DataGridViewAutoSizeColumnsMode]::Fill
+    $grid.BorderStyle = [System.Windows.Forms.BorderStyle]::None
+    $grid.BackgroundColor = [System.Drawing.SystemColors]::Window
+    $grid.CellBorderStyle = [System.Windows.Forms.DataGridViewCellBorderStyle]::SingleHorizontal
+    $grid.GridColor = [System.Drawing.Color]::FromArgb(232, 232, 232)
+    $grid.ColumnHeadersHeightSizeMode = [System.Windows.Forms.DataGridViewColumnHeadersHeightSizeMode]::AutoSize
+    $grid.RowTemplate.Height = Get-Px 26
+    $grid.DefaultCellStyle.SelectionBackColor = [System.Drawing.Color]::FromArgb(204, 228, 247)
+    $grid.DefaultCellStyle.SelectionForeColor = [System.Drawing.Color]::Black
+    $grid.AlternatingRowsDefaultCellStyle.BackColor = [System.Drawing.Color]::FromArgb(248, 249, 251)
+    # Stops the list flickering while it is rebuilt on each keystroke in the search box.
+    $grid.GetType().GetProperty('DoubleBuffered', [Reflection.BindingFlags]'Instance,NonPublic').SetValue($grid, $true, $null)
+
+    $tickColumn = New-Object System.Windows.Forms.DataGridViewCheckBoxColumn
+    $tickColumn.HeaderText = ''
+    $tickColumn.AutoSizeMode = [System.Windows.Forms.DataGridViewAutoSizeColumnMode]::None
+    $tickColumn.Width = Get-Px 36
+    $tickColumn.Resizable = [System.Windows.Forms.DataGridViewTriState]::False
+    $tickColumn.SortMode = [System.Windows.Forms.DataGridViewColumnSortMode]::NotSortable
+    [void]$grid.Columns.Add($tickColumn)
+
+    foreach ($spec in @(@('Name', 28), @('Category', 13), @('Source', 9), @('Method', 7), @('Notes', 43))) {
+        $textColumn = New-Object System.Windows.Forms.DataGridViewTextBoxColumn
+        $textColumn.Name = $spec[0]
+        $textColumn.HeaderText = $spec[0]
+        $textColumn.FillWeight = $spec[1]
+        $textColumn.SortMode = [System.Windows.Forms.DataGridViewColumnSortMode]::Automatic
+        [void]$grid.Columns.Add($textColumn)
+    }
+
+    # --- Footer ----------------------------------------------------------------------------------
+    $bottom = New-Object System.Windows.Forms.TableLayoutPanel
+    $bottom.Dock = 'Bottom'
+    $bottom.Height = Get-Px 56
+    $bottom.Padding = [System.Windows.Forms.Padding]::new((Get-Px 8))
+    $bottom.RowCount = 1
+    $bottom.ColumnCount = 3
+    [void]$bottom.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 100)))
+    [void]$bottom.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::AutoSize)))
+    [void]$bottom.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::AutoSize)))
+
+    $countLabel = New-Object System.Windows.Forms.Label
+    $countLabel.AutoSize = $true
+    $countLabel.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
+    $countLabel.Anchor = [System.Windows.Forms.AnchorStyles]::Left
+
+    $okButton = New-Object System.Windows.Forms.Button
+    $okButton.Text = 'Continue'
+    $okButton.Size = [System.Drawing.Size]::new((Get-Px 130), (Get-Px 34))
+    $okButton.Anchor = [System.Windows.Forms.AnchorStyles]::Right
+    $okButton.DialogResult = [System.Windows.Forms.DialogResult]::OK
+    $okButton.Enabled = $false
+
+    $cancelButton = New-Object System.Windows.Forms.Button
+    $cancelButton.Text = 'Cancel'
+    $cancelButton.Size = [System.Drawing.Size]::new((Get-Px 100), (Get-Px 34))
+    $cancelButton.Anchor = [System.Windows.Forms.AnchorStyles]::Right
+    $cancelButton.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+
+    $bottom.Controls.Add($countLabel, 0, 0)
+    $bottom.Controls.Add($okButton, 1, 0)
+    $bottom.Controls.Add($cancelButton, 2, 0)
+
+    # Docking is applied from the back of the z-order forwards, so the fill control goes to the front.
+    $form.Controls.Add($hint)
+    $form.Controls.Add($top)
+    $form.Controls.Add($bottom)
+    $form.Controls.Add($grid)
+    $grid.BringToFront()
+
+    # --- Behaviour -------------------------------------------------------------------------------
+    # These run as event handlers while ShowDialog is on the stack, so they can read this function's
+    # variables. Anything they change lives in reference types ($checked, the controls).
+    $updateCount = {
+        $shownTicked = 0
+        foreach ($gridRow in $grid.Rows) { if ([bool]$gridRow.Cells[0].Value) { $shownTicked++ } }
+        $hidden = $checked.Count - $shownTicked
+        $text = '{0} selected' -f $checked.Count
+        if ($hidden -gt 0) { $text += ' ({0} hidden by the current search or filter)' -f $hidden }
+        $countLabel.Text = $text
+        $okButton.Enabled = ($checked.Count -gt 0)
+    }
+
+    $applyFilter = {
+        $term = $searchBox.Text.Trim()
+        $view = [string]$viewCombo.SelectedItem
+        $sortColumn = $grid.SortedColumn
+        $sortOrder = $grid.SortOrder
+
+        $grid.SuspendLayout()
+        $grid.Rows.Clear()
+        foreach ($app in $Apps) {
+            if (-not $runtimesBox.Checked -and $app.Category -eq 'Runtimes') { continue }
+            if ($view -eq $viewInstalled -and $app.Source -ne 'Installed') { continue }
+            if ($view -eq $viewSuggested -and $app.Source -ne 'Suggested') { continue }
+            if ($view -eq $viewTicked -and -not $checked.Contains($app.Name)) { continue }
+            if ($term) {
+                $haystack = '{0} {1} {2}' -f $app.Name, $app.Category, $app.Notes
+                if ($haystack.IndexOf($term, [StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
+            }
+            [void]$grid.Rows.Add($checked.Contains($app.Name), $app.Name, $app.Category, $app.Source, $app.Method, $app.Notes)
+        }
+        if ($sortColumn -and $sortOrder -ne [System.Windows.Forms.SortOrder]::None) {
+            $direction = [System.ComponentModel.ListSortDirection]::Ascending
+            if ($sortOrder -eq [System.Windows.Forms.SortOrder]::Descending) { $direction = [System.ComponentModel.ListSortDirection]::Descending }
+            $grid.Sort($sortColumn, $direction)
+        }
+        $grid.ResumeLayout()
+        & $updateCount
+    }
+
+    $toggleRow = {
+        param([int]$Index)
+        if ($Index -lt 0 -or $Index -ge $grid.Rows.Count) { return }
+        $gridRow = $grid.Rows[$Index]
+        $name = [string]$gridRow.Cells[1].Value
+        $tick = -not [bool]$gridRow.Cells[0].Value
+        $gridRow.Cells[0].Value = $tick
+        if ($tick) { [void]$checked.Add($name) } else { [void]$checked.Remove($name) }
+        & $updateCount
+    }
+
+    $setShown = {
+        param([bool]$Tick)
+        if ($Tick -and $grid.Rows.Count -gt 30) {
+            $answer = [System.Windows.Forms.MessageBox]::Show($form,
+                ('Tick all {0} apps currently shown?' -f $grid.Rows.Count), 'PC Rebuild',
+                [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Question)
+            if ($answer -ne [System.Windows.Forms.DialogResult]::Yes) { return }
+        }
+        foreach ($gridRow in $grid.Rows) {
+            $gridRow.Cells[0].Value = $Tick
+            $name = [string]$gridRow.Cells[1].Value
+            if ($Tick) { [void]$checked.Add($name) } else { [void]$checked.Remove($name) }
+        }
+        & $updateCount
+    }
+
+    # Header clicks arrive with RowIndex -1 and are ignored, leaving them free to sort.
+    $grid.Add_CellClick({ param($control, $cell) & $toggleRow $cell.RowIndex })
+    $grid.Add_KeyDown({
+            param($control, $key)
+            if ($key.KeyCode -eq [System.Windows.Forms.Keys]::Space -and $grid.CurrentCell) {
+                & $toggleRow $grid.CurrentCell.RowIndex
+                $key.Handled = $true
+                $key.SuppressKeyPress = $true
+            }
+        })
+    $searchBox.Add_TextChanged({ & $applyFilter })
+    # No form CancelButton, so Escape clears the search instead of discarding every tick.
+    $searchBox.Add_KeyDown({
+            param($control, $key)
+            if ($key.KeyCode -eq [System.Windows.Forms.Keys]::Escape) {
+                $searchBox.Clear()
+                $key.SuppressKeyPress = $true
+            }
+        })
+    $viewCombo.Add_SelectedIndexChanged({ & $applyFilter })
+    $runtimesBox.Add_CheckedChanged({ & $applyFilter })
+    $tickAllButton.Add_Click({ & $setShown $true })
+    $untickAllButton.Add_Click({ & $setShown $false })
+    $form.Add_Shown({
+            # The elevated console window can otherwise stay on top of the picker.
+            $form.TopMost = $true
+            $form.Activate()
+            $form.TopMost = $false
+            [void]$searchBox.Focus()
+        })
+
+    & $applyFilter
+    $result = $form.ShowDialog()
+
+    $selected = @()
+    if ($result -eq [System.Windows.Forms.DialogResult]::OK) {
+        $selected = @($Apps | Where-Object { $checked.Contains($_.Name) })
+    }
+    $form.Dispose()
+    return $selected
 }
 
 function New-Result {
@@ -332,9 +628,6 @@ $doStage = ($Mode -eq '2' -or $Mode -eq '3')
 # ---------------------------------------------------------------------------------------------
 # Picker
 # ---------------------------------------------------------------------------------------------
-$pickable = $catalog
-if (-not $IncludeRuntimes) { $pickable = $catalog | Where-Object { $_.Category -ne 'Runtimes' } }
-
 if ($Select) {
     # Scripted selection matches names exactly; an unknown name is an error, not a silent skip.
     $selection = @()
@@ -351,12 +644,8 @@ if ($Select) {
 }
 else {
     Write-Host ''
-    Write-Host 'Opening the picker. Ctrl+click or Shift+click to select several, type in the filter box to search,'
-    Write-Host 'then press OK. Tip: add a criteria filter on Source = Installed to restore just this PC''s apps.'
-
-    $selection = @($pickable |
-        Select-Object Name, Category, Source, Method, Notes, Id, Url |
-        Out-GridView -Title 'PC Rebuild - select programs, then OK' -PassThru)
+    Write-Host 'Opening the app picker window...'
+    $selection = @(Show-AppPicker -Apps $catalog -ShowRuntimes ([bool]$IncludeRuntimes))
 }
 
 if ($selection.Count -eq 0) {
